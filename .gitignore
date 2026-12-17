@@ -1,0 +1,22 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local app data and exported artifacts
+vair-app/
+*.exe
+*.zip
+*.msi
+*.tmp
+
+# AI scratch files (notes are kept)
+.AI/*.png
+.AI/*.log
+.AI/*.txt
+.AI/tmp/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
