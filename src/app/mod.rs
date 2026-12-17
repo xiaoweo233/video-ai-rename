@@ -1,0 +1,346 @@
+//! GPUI Kit desktop shell for the Video AI Rename backend.
+//!
+//! `run()` is the process entry point: it loads settings, creates the tokio
+//! runtime owned by the backend, opens the main window and wires the event pump.
+
+pub mod bridge;
+pub mod dialogs;
+pub mod format;
+pub mod logs;
+pub mod queue;
+pub mod settings;
+
+use std::path::PathBuf;
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Selectable as _, StyledExt};
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::core::dependencies::{app_dir, check_dependencies};
+use crate::core::state::{AppEvent, Backend, Shared};
+use crate::core::types::Settings;
+
+use logs::LogsPage;
+use queue::QueuePage;
+use settings::SettingsPage;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Queue,
+    Settings,
+    Logs,
+}
+
+pub struct AppView {
+    pub backend: Shared,
+    pub page: Page,
+    pub queue: Entity<QueuePage>,
+    pub settings: Entity<SettingsPage>,
+    pub logs: Entity<LogsPage>,
+    pub ready: bool,
+    pub config_path: String,
+}
+
+impl AppView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, backend: Shared) -> Self {
+        let queue = cx.new(|cx| QueuePage::new(window, cx, backend.clone()));
+        let settings = cx.new(|cx| SettingsPage::new(window, cx, backend.clone()));
+        let logs = cx.new(|cx| LogsPage::new(window, cx, backend.clone()));
+        let ready = check_dependencies(backend.clone()).ready;
+        let config_path = backend.config.to_string_lossy().into_owned();
+        Self {
+            backend,
+            page: Page::Queue,
+            queue,
+            settings,
+            logs,
+            ready,
+            config_path,
+        }
+    }
+
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        match page {
+            Page::Queue => self.queue.update(cx, |p, cx| p.on_activate(window, cx)),
+            Page::Settings => self.settings.update(cx, |p, cx| p.on_activate(window, cx)),
+            Page::Logs => self.logs.update(cx, |p, cx| p.on_activate(window, cx)),
+        }
+        cx.notify();
+    }
+
+    fn nav_item(&self, id: &'static str, label: &'static str, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.page == page;
+        let theme = cx.theme().clone();
+        Button::new(id)
+            .label(label)
+            .ghost()
+            .selected(selected)
+            .w_full()
+            .justify_start()
+            .when(selected, |b| b.text_color(theme.primary).font_semibold())
+            .on_click(cx.listener(move |this, _, window, cx| this.go(page, window, cx)))
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let count = self.queue.read(cx).items.len();
+        div()
+            .w_48()
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                div()
+                    .px_2()
+                    .pt_2()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .text_color(theme.sidebar_foreground)
+                            .child("视频 AI 改名器"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("关键帧分析 · 智能命名 · 归档"),
+                    ),
+            )
+            .child(self.nav_item("nav-queue", "队列", Page::Queue, cx))
+            .child(self.nav_item("nav-settings", "设置", Page::Settings, cx))
+            .child(self.nav_item("nav-logs", "日志", Page::Logs, cx))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("队列 {} 项", count))
+                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+            )
+    }
+
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let items = self.queue.read(cx).items.len();
+        let ready = self.ready;
+        div()
+            .h_8()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_4()
+            .bg(theme.status_bar)
+            .border_t_1()
+            .border_color(theme.status_bar_border)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size_2()
+                            .rounded_full()
+                            .bg(if ready { theme.success } else { theme.danger }),
+                    )
+                    .child(if ready { "ffmpeg 就绪" } else { "未找到 ffmpeg / ffprobe，请在设置页指定路径" }),
+            )
+            .child(format!("{items} 个条目 · 配置：{}", self.config_path))
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .size_full()
+            .flex()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(self.render_sidebar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(div().flex_1().overflow_hidden().child(match self.page {
+                        Page::Queue => self.queue.clone().into_any_element(),
+                        Page::Settings => self.settings.clone().into_any_element(),
+                        Page::Logs => self.logs.clone().into_any_element(),
+                    }))
+                    .child(self.render_status_bar(cx)),
+            )
+    }
+}
+
+/// Load settings from `<exe dir>/vair-app/settings.json` without ever
+/// overwriting an unreadable file, mirroring the prototype behaviour.
+fn load_settings(config: &PathBuf) -> Result<Settings, String> {
+    match std::fs::read(config) {
+        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).map_err(|error| {
+            format!(
+                "设置文件 {} 无法解析，请先备份并修复，应用不会覆盖原文件：{error}",
+                config.display()
+            )
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(error) => Err(format!("读取设置失败：{error}")),
+    }
+}
+
+/// Process entry point.
+pub fn run() {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+
+            let dir = match app_dir() {
+                Ok(dir) => dir,
+                Err(error) => {
+                    eprintln!("无法定位程序目录：{error}");
+                    return;
+                }
+            };
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                eprintln!("无法创建设置目录 {}：{error}", dir.display());
+                return;
+            }
+            let config = dir.join("settings.json");
+            let settings = match load_settings(&config) {
+                Ok(settings) => settings,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return;
+                }
+            };
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("无法启动后台运行时：{error}");
+                    return;
+                }
+            };
+            let backend = Backend::new(config, settings, runtime);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AppEvent>();
+            backend.set_event_sender(tx);
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1280.), px(820.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(960.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("视频 AI 改名器".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+
+            let backend_for_view = backend.clone();
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| AppView::new(window, cx, backend_for_view))
+            });
+
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let Ok((_handle, view)) = opened.await else { return; };
+                while let Some(event) = rx.recv().await {
+                    let _ = view.update(cx, |app, cx| {
+                        match &event {
+                            AppEvent::QueueUpdated(_) => {
+                                app.queue.update(cx, |page, cx| page.on_event(&event, cx));
+                                let ready = check_dependencies(app.backend.clone()).ready;
+                                if ready != app.ready {
+                                    app.ready = ready;
+                                }
+                            }
+                            AppEvent::LogEntry(_) => {
+                                app.logs.update(cx, |page, cx| page.on_event(&event, cx));
+                            }
+                            AppEvent::ModelProgress(_) => {
+                                app.settings.update(cx, |page, cx| page.on_event(&event, cx));
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_config_loads_defaults() {
+        let dir = std::env::temp_dir().join(format!("vair_cfg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let settings = load_settings(&path).expect("missing file defaults");
+        assert!(settings.base_url.starts_with("http"));
+        assert!(!path.exists(), "loading must not create the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_config_is_reported_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("vair_cfg_test_bad_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let err = load_settings(&path).unwrap_err();
+        assert!(err.contains("无法解析"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_config_round_trips() {
+        let dir = std::env::temp_dir().join(format!("vair_cfg_test_ok_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut settings = Settings::default();
+        settings.model = "round-trip-model".into();
+        std::fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert_eq!(loaded.model, "round-trip-model");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

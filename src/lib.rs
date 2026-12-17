@@ -1,3 +1,4 @@
+pub mod app;
 pub mod core;
 
 // Re-export core modules at the crate root so the ported modules keep their
