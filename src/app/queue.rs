@@ -532,6 +532,9 @@ impl QueuePage {
                     .child(
                         div()
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .px(px(8.))
                             .py(px(2.))
                             .rounded_full()
@@ -540,6 +543,7 @@ impl QueuePage {
                             .text_color(status_color)
                             .border_1()
                             .border_color(status_color)
+                            .child(format::status_icon(status))
                             .child(format::status_label(status)),
                     ),
             )

@@ -12,6 +12,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputContentType, Textarea};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::radio::Radio;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -20,12 +22,13 @@ use crate::app::bridge;
 use crate::app::dialogs;
 use crate::app::format;
 use crate::app::notify::{self, NotifyKind, NotifySpec};
+use crate::app::theme;
 use crate::core::ai;
 use crate::core::config;
 use crate::core::dependencies;
 use crate::core::state::{AppEvent, Shared};
 use crate::core::transcribe::WHISPER_LANGUAGES;
-use crate::core::types::{Dependencies, ModelStatus};
+use crate::core::types::{Dependencies, ModelStatus, ThemePreference};
 
 use settings_form::{language_label, SettingsForm, WHISPER_MODELS};
 
@@ -37,16 +40,18 @@ enum SettingsTab {
     Transcribe,
     Dependencies,
     Notify,
+    Appearance,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 6] = [
+    const ALL: [SettingsTab; 7] = [
         SettingsTab::Ai,
         SettingsTab::Prompt,
         SettingsTab::Naming,
         SettingsTab::Transcribe,
         SettingsTab::Dependencies,
         SettingsTab::Notify,
+        SettingsTab::Appearance,
     ];
 
     fn label(self) -> &'static str {
@@ -57,6 +62,7 @@ impl SettingsTab {
             Self::Transcribe => "语音转写",
             Self::Dependencies => "依赖与模型",
             Self::Notify => "通知",
+            Self::Appearance => "外观",
         }
     }
 }
@@ -343,6 +349,40 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// 外观选择：立即预览并持久化到 settings.json，失败时回滚。
+    fn set_theme_preference(
+        &mut self,
+        preference: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        let previous = config::get_settings(&self.backend).theme_preference;
+        if previous == preference {
+            return;
+        }
+        theme::apply(preference, window.appearance(), cx);
+        let backend = self.backend.clone();
+        let mut next = config::get_settings(&backend);
+        next.theme_preference = preference;
+        match config::save_settings(backend, next) {
+            Ok(saved) => {
+                self.update_form(cx, |form, _| form.theme_preference = saved.theme_preference);
+                self.notice = Some((
+                    NoticeKind::Success,
+                    format!("外观已切换为{}", theme::preference_label(saved.theme_preference)),
+                ));
+            }
+            Err(error) => {
+                theme::apply(previous, window.appearance(), cx);
+                self.notice = Some((NoticeKind::Error, format!("外观设置保存失败：{error}")));
+            }
+        }
+        cx.notify();
+    }
+
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         if tab == SettingsTab::Dependencies && self.statuses.is_empty() && self.busy.is_none() {
@@ -382,7 +422,9 @@ impl SettingsPage {
             &backend,
             move || config::save_settings(worker, settings),
             move |page, result, cx| match result {
-                Ok(_saved) => {
+                Ok(saved) => {
+                    // 保存成功后的外观以持久化值为准（例如表单里改了外观）。
+                    theme::apply(saved.theme_preference, cx.window_appearance(), cx);
                     // 用返回的归一化设置重建表单：置空后在下一次 render 懒重建。
                     page.form = None;
                     page.loaded = false;
@@ -489,7 +531,8 @@ impl SettingsPage {
             |page, result, cx| {
                 page.busy = None;
                 match result {
-                    Ok(_) => {
+                    Ok(saved) => {
+                        theme::apply(saved.theme_preference, cx.window_appearance(), cx);
                         page.form = None;
                         page.loaded = false;
                         page.models.clear();
@@ -645,22 +688,20 @@ impl SettingsPage {
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let mut row = div().flex().items_center().gap_1();
-        for (index, tab) in SettingsTab::ALL.iter().enumerate() {
-            let tab = *tab;
-            let active = self.active_tab == tab;
-            row = row.child(
-                Button::new(("settings-tab", index))
-                    .label(tab.label())
-                    .ghost()
-                    .small()
-                    .selected(active)
-                    .when(active, |b| b.text_color(theme.primary).font_semibold())
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx))),
-            );
-        }
-        row.into_any_element()
+        let selected = SettingsTab::ALL
+            .iter()
+            .position(|tab| *tab == self.active_tab)
+            .unwrap_or(0);
+        TabBar::new("settings-tabs")
+            .underline()
+            .selected_index(selected)
+            .children(SettingsTab::ALL.iter().map(|tab| Tab::new().label(tab.label())))
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                if let Some(tab) = SettingsTab::ALL.get(*index) {
+                    this.select_tab(*tab, cx);
+                }
+            }))
+            .into_any_element()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1570,6 +1611,91 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    // ───────────────────────── 渲染：外观 ─────────────────────────
+
+    fn render_appearance_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(form) = self.form.clone() else {
+            return div().into_any_element();
+        };
+        let current = form.read(cx).theme_preference;
+        let options = [
+            (
+                ThemePreference::System,
+                "跟随系统",
+                "界面随 Windows 的浅色 / 深色设置自动切换，系统外观变化时立即生效。",
+                IconName::Palette,
+            ),
+            (
+                ThemePreference::Light,
+                "浅色",
+                "始终使用浅色外观，适合明亮环境。",
+                IconName::Sun,
+            ),
+            (
+                ThemePreference::Dark,
+                "深色",
+                "始终使用深色外观，适合夜间或低光环境。",
+                IconName::Moon,
+            ),
+        ];
+
+        let mut card = self.tab_card(&theme).child(section_heading(
+            "外观",
+            "应用整体使用黑白灰配色。选择后立即应用并写入设置，无需再点「保存设置」。",
+            &theme,
+        ));
+        for (preference, title, description, icon) in options {
+            let checked = current == preference;
+            let row = div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(if checked { theme.primary } else { theme.border })
+                .bg(if checked { theme.muted } else { theme.background })
+                .child(
+                    div()
+                        .flex_none()
+                        .pt(px(2.))
+                        .text_color(if checked { theme.foreground } else { theme.muted_foreground })
+                        .child(icon),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            Radio::new(match preference {
+                                ThemePreference::System => "appearance-system",
+                                ThemePreference::Light => "appearance-light",
+                                ThemePreference::Dark => "appearance-dark",
+                            })
+                            .label(title)
+                            .checked(checked)
+                            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                                if *checked {
+                                    this.set_theme_preference(preference, window, cx);
+                                }
+                            })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(description),
+                        ),
+                );
+            card = card.child(row);
+        }
+        div().flex().flex_col().gap_4().child(card).into_any_element()
+    }
+
     // ───────────────────────── 渲染：通知 ─────────────────────────
 
     fn render_notify_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1673,6 +1799,7 @@ impl Render for SettingsPage {
             SettingsTab::Transcribe => self.render_transcribe_tab(cx),
             SettingsTab::Dependencies => self.render_deps_tab(cx),
             SettingsTab::Notify => self.render_notify_tab(cx),
+            SettingsTab::Appearance => self.render_appearance_tab(cx),
         };
         let footer = self.render_footer(cx);
         div()
@@ -1695,7 +1822,7 @@ impl Render for SettingsPage {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("配置 AI 接口、提示词、命名规则与语音转写；修改后点击底部「保存设置」生效"),
+                            .child("配置 AI 接口、提示词、命名规则与语音转写；外观选择即时生效，其余修改后点击底部「保存设置」生效"),
                     ),
             )
             .child(div().flex_none().px_6().pt_3().child(tabs))

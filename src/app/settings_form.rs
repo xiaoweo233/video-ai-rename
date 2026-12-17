@@ -7,7 +7,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 
 use crate::app::format;
-use crate::core::types::{PromptPreset, Settings};
+use crate::core::types::{PromptPreset, Settings, ThemePreference};
 
 /// 设置页的全部可编辑字段。
 pub struct SettingsForm {
@@ -57,6 +57,8 @@ pub struct SettingsForm {
     // ── 通知 ──
     pub notifications_enabled: bool,
     pub sound_enabled: bool,
+    // ── 外观 ──
+    pub theme_preference: ThemePreference,
 }
 
 fn text_input(
@@ -174,6 +176,7 @@ impl SettingsForm {
             ffprobe_path,
             notifications_enabled: settings.notifications_enabled,
             sound_enabled: settings.sound_enabled,
+            theme_preference: settings.theme_preference,
         }
     }
 
@@ -225,6 +228,7 @@ impl SettingsForm {
         self.whisper_gpu = settings.whisper_gpu;
         self.notifications_enabled = settings.notifications_enabled;
         self.sound_enabled = settings.sound_enabled;
+        self.theme_preference = settings.theme_preference;
         self.prompt_presets = settings.prompt_presets.clone();
         if self.selected_preset >= self.prompt_presets.len() {
             self.selected_preset = 0;
@@ -397,6 +401,7 @@ impl SettingsForm {
             prompt: self.prompt.read(cx).value().to_string(),
             notifications_enabled: self.notifications_enabled,
             sound_enabled: self.sound_enabled,
+            theme_preference: self.theme_preference,
             include_date: self.include_date,
             include_original: self.include_original,
             enable_marker: self.enable_marker,

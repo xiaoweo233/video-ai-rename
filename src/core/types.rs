@@ -4,6 +4,16 @@ fn default_true() -> bool {
     true
 }
 
+/// 界面外观偏好，随 `settings.json` 持久化。缺省跟随系统，兼容旧配置。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 pub(crate) fn default_whisper_args() -> String {
     "-mc 0".to_string()
 }
@@ -61,6 +71,9 @@ pub struct Settings {
     /// 弹出通知时是否播放系统提示音；缺省为开启（兼容旧配置）。
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
+    /// 界面外观：跟随系统 / 浅色 / 深色。缺省跟随系统。
+    #[serde(default)]
+    pub theme_preference: ThemePreference,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]

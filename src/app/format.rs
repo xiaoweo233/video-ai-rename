@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::Theme;
+use gpui_kit::component::IconName;
 use gpui_kit::Hsla;
 
 /// Chinese label for a `QueueItem.status` value.
@@ -16,6 +17,20 @@ pub fn status_label(status: &str) -> &'static str {
         "failed" => "失败",
         "cancelled" => "已取消",
         _ => "未知",
+    }
+}
+
+/// 状态图标：灰阶主题下用图标与文字共同表达状态，避免只靠颜色区分。
+pub fn status_icon(status: &str) -> IconName {
+    match status {
+        "queued" => IconName::Ellipsis,
+        "running" => IconName::Loader,
+        "pendingApproval" => IconName::Eye,
+        "renamed" => IconName::CircleCheck,
+        "ignored" => IconName::Minus,
+        "failed" => IconName::CircleAlert,
+        "cancelled" => IconName::Ban,
+        _ => IconName::Ellipsis,
     }
 }
 

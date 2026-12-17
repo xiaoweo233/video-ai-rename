@@ -355,6 +355,17 @@ impl Render for LogsPage {
                         .gap_2()
                         .p_8()
                         .text_center()
+                        .child(
+                            div()
+                                .size(px(48.))
+                                .rounded_full()
+                                .bg(theme.muted)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(theme.muted_foreground)
+                                .child(IconName::FileText),
+                        )
                         .child(div().text_lg().font_medium().child("暂无日志"))
                         .child(
                             div()

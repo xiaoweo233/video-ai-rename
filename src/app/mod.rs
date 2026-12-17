@@ -10,20 +10,21 @@ pub mod logs;
 pub mod notify;
 pub mod queue;
 pub mod settings;
+pub mod theme;
 
 use std::path::PathBuf;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Selectable as _, StyledExt};
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{IconName, Selectable as _, StyledExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::core::dependencies::{app_dir, check_dependencies};
 use crate::core::config;
 use crate::core::state::{AppEvent, Backend, Shared};
-use crate::core::types::Settings;
+use crate::core::types::{Settings, ThemePreference};
 
 use logs::LogsPage;
 use queue::QueuePage;
@@ -44,6 +45,7 @@ pub struct AppView {
     pub logs: Entity<LogsPage>,
     pub ready: bool,
     pub config_path: String,
+    _appearance_subscription: Subscription,
 }
 
 impl AppView {
@@ -53,6 +55,13 @@ impl AppView {
         let logs = cx.new(|cx| LogsPage::new(window, cx, backend.clone()));
         let ready = check_dependencies(backend.clone()).ready;
         let config_path = backend.config.to_string_lossy().into_owned();
+        // 系统外观变化时，只有「跟随系统」需要重新解析主题。
+        let appearance_subscription = cx.observe_window_appearance(window, |this, window, cx| {
+            let preference = config::get_settings(&this.backend).theme_preference;
+            if preference == ThemePreference::System {
+                theme::apply(preference, window.appearance(), cx);
+            }
+        });
         Self {
             backend,
             page: Page::Queue,
@@ -61,6 +70,7 @@ impl AppView {
             logs,
             ready,
             config_path,
+            _appearance_subscription: appearance_subscription,
         }
     }
 
@@ -74,11 +84,19 @@ impl AppView {
         cx.notify();
     }
 
-    fn nav_item(&self, id: &'static str, label: &'static str, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nav_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        icon: IconName,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let selected = self.page == page;
         let theme = cx.theme().clone();
         Button::new(id)
             .label(label)
+            .icon(icon)
             .ghost()
             .selected(selected)
             .w_full()
@@ -123,9 +141,9 @@ impl AppView {
                             .child("关键帧分析 · 智能命名 · 归档"),
                     ),
             )
-            .child(self.nav_item("nav-queue", "队列", Page::Queue, cx))
-            .child(self.nav_item("nav-settings", "设置", Page::Settings, cx))
-            .child(self.nav_item("nav-logs", "日志", Page::Logs, cx))
+            .child(self.nav_item("nav-queue", "队列", IconName::Inbox, Page::Queue, cx))
+            .child(self.nav_item("nav-settings", "设置", IconName::Settings, Page::Settings, cx))
+            .child(self.nav_item("nav-logs", "日志", IconName::FileText, Page::Logs, cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -145,32 +163,19 @@ impl AppView {
         let theme = cx.theme().clone();
         let items = self.queue.read(cx).items.len();
         let ready = self.ready;
-        div()
-            .h_8()
+        StatusBar::new()
             .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
             .px_4()
-            .bg(theme.status_bar)
-            .border_t_1()
-            .border_color(theme.status_bar_border)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
+            .left(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .size_2()
-                            .rounded_full()
-                            .bg(if ready { theme.success } else { theme.danger }),
-                    )
+                    .text_color(if ready { theme.foreground } else { theme.muted_foreground })
+                    .child(if ready { IconName::CircleCheck } else { IconName::CircleAlert })
                     .child(if ready { "ffmpeg 就绪" } else { "未找到 ffmpeg / ffprobe，请在设置页指定路径" }),
             )
-            .child(format!("{items} 个条目 · 配置：{}", self.config_path))
+            .right(format!("{items} 个条目 · 配置：{}", self.config_path))
     }
 }
 
@@ -221,7 +226,6 @@ pub fn run() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
 
             let dir = match app_dir() {
                 Ok(dir) => dir,
@@ -242,6 +246,8 @@ pub fn run() {
                     return;
                 }
             };
+            theme::install(cx);
+            theme::apply(settings.theme_preference, cx.window_appearance(), cx);
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()

@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::AlertDialog;
 use gpui_kit::{App, Window};
 
@@ -25,6 +26,7 @@ pub fn confirm(
             .title(title)
             .description(description)
             .ok_text(ok_text)
+            .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
@@ -35,4 +37,3 @@ pub fn confirm(
             })
     });
 }
-
