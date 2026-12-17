@@ -11,6 +11,13 @@
 - **界面组件化**：继续使用 gpui-kit 的 Sidebar、Toolbar、DropdownButton、Tag、Empty、GroupBox、DescriptionList、DataTable 等组件。
 - **下载加速**：统一分片下载器支持多源探测、Range 并行分片、失败重试和单流回退，模型与引擎下载更快更稳。
 
+
+## 修复
+
+- **导入视频后崩溃**：缩略图任务改走 tokio runtime（`bridge::run_async`），修复「there is no reactor running」panic。
+- **队列缩略图空白**：把 data URI 缩略图 base64 解码后交给 GPUI `Image::from_bytes` 渲染。
+- **debug 构建启动栈溢出**：`build.rs` 为 Windows 可执行文件预留 16MB 栈。
+
 ## 安装使用
 
 解压 `video-ai-rename-windows-x64.zip` 后运行 `video-ai-rename.exe`。
