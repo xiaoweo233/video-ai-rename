@@ -118,7 +118,7 @@ pub enum PickMode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::PickMode;
     #[test]
     fn pick_mode_is_copy() {
         let m = PickMode::Files;

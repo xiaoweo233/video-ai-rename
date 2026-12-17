@@ -303,15 +303,26 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // 注意：不要 `use super::*`，否则 `gpui_kit::*` 里的 `test` 宏会遮蔽内置 `#[test]`。
+    use super::{load_settings, Settings};
+    use std::path::PathBuf;
+
+    /// 本机 `%TEMP%` 可能无写权限，测试目录放在 target 下（随 target 清理）。
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("vair-test-tmp")
+            .join(format!("{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn missing_config_loads_defaults() {
-        let dir = std::env::temp_dir().join(format!("vair_cfg_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("missing");
         let path = dir.join("settings.json");
-        let settings = load_settings(&path).expect("missing file defaults");
+        let settings = load_settings(&path).unwrap_or_else(|error| panic!("missing file defaults: {error}"));
         assert!(settings.base_url.starts_with("http"));
         assert!(!path.exists(), "loading must not create the file");
         let _ = std::fs::remove_dir_all(&dir);
@@ -319,12 +330,13 @@ mod tests {
 
     #[test]
     fn invalid_config_is_reported_not_overwritten() {
-        let dir = std::env::temp_dir().join(format!("vair_cfg_test_bad_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("bad");
         let path = dir.join("settings.json");
         std::fs::write(&path, b"{not json").unwrap();
-        let err = load_settings(&path).unwrap_err();
+        let err = match load_settings(&path) {
+            Ok(_) => panic!("invalid config must be rejected"),
+            Err(error) => error,
+        };
         assert!(err.contains("无法解析"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
         let _ = std::fs::remove_dir_all(&dir);
@@ -332,9 +344,7 @@ mod tests {
 
     #[test]
     fn valid_config_round_trips() {
-        let dir = std::env::temp_dir().join(format!("vair_cfg_test_ok_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("ok");
         let path = dir.join("settings.json");
         let mut settings = Settings::default();
         settings.model = "round-trip-model".into();
