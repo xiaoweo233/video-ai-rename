@@ -13,7 +13,8 @@ use gpui_kit::component::input::{Input, InputContentType, Textarea};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::radio::Radio;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::searchable_list::SearchableVec;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable as _, StyledExt as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,15 +26,16 @@ use crate::app::notify::{self, NotifyKind, NotifySpec};
 use crate::app::theme;
 use crate::core::ai;
 use crate::core::config;
+use crate::core::types::Settings;
 use crate::core::dependencies;
 use crate::core::state::{AppEvent, Shared};
 use crate::core::transcribe::WHISPER_LANGUAGES;
 use crate::core::types::{Dependencies, ModelStatus, ThemePreference};
 
-use settings_form::{language_label, SettingsForm, WHISPER_MODELS};
+use settings_form::{language_label, Choice, SettingsForm, WHISPER_MODELS};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SettingsTab {
+pub(crate) enum SettingsTab {
     Ai,
     Prompt,
     Naming,
@@ -44,7 +46,7 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 7] = [
+    pub(crate) const ALL: [SettingsTab; 7] = [
         SettingsTab::Ai,
         SettingsTab::Prompt,
         SettingsTab::Naming,
@@ -54,7 +56,7 @@ impl SettingsTab {
         SettingsTab::Appearance,
     ];
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Ai => "AI 接口",
             Self::Prompt => "提示词",
@@ -84,8 +86,22 @@ pub struct SettingsPage {
     statuses: HashMap<String, ModelStatus>,
     progress: HashMap<String, DownloadProgress>,
     models: Vec<String>,
+    models_version: u64,
+    selects: Option<Selects>,
     ticker_running: bool,
 }
+
+/// 设置页的四个下拉选择器。重建表单时一并重建，订阅随结构释放。
+struct Selects {
+    model: Entity<SelectState<SearchableVec<Choice>>>,
+    engine: Entity<SelectState<SearchableVec<Choice>>>,
+    whisper_model: Entity<SelectState<SearchableVec<Choice>>>,
+    language: Entity<SelectState<SearchableVec<Choice>>>,
+    model_version: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+const CUSTOM_MODEL_ID: &str = "__custom_model_id__";
 
 /// 一个正在进行的下载的界面快照：已下载字节、总大小（未知为 None）、阶段与网速采样。
 struct DownloadProgress {
@@ -192,10 +208,122 @@ fn whisper_model_label(model: &str) -> &'static str {
     }
 }
 
+fn make_select<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    items: Vec<Choice>,
+    selected: &str,
+    searchable: bool,
+) -> Entity<SelectState<SearchableVec<Choice>>> {
+    let selected = selected.to_string();
+    cx.new(|cx| {
+        let mut state = SelectState::new(SearchableVec::new(items), None, window, cx).searchable(searchable);
+        if selected.is_empty() {
+            state.set_selected_index(None, window, cx);
+        } else {
+            state.set_selected_value(&selected, window, cx);
+        }
+        state
+    })
+}
+
+fn model_choices(models: &[String], current: &str) -> Vec<Choice> {
+    let mut values: Vec<String> = Vec::new();
+    if !current.trim().is_empty() {
+        values.push(current.trim().to_string());
+    }
+    for model in models {
+        if !values.iter().any(|value| value == model) {
+            values.push(model.clone());
+        }
+    }
+    let mut choices: Vec<Choice> = values
+        .into_iter()
+        .map(|value| Choice::new(value.clone(), value))
+        .collect();
+    choices.push(Choice::new(CUSTOM_MODEL_ID, "自定义模型 ID…"));
+    choices
+}
+
+fn engine_choices() -> Vec<Choice> {
+    vec![
+        Choice::new("whisper", "Whisper（whisper.cpp）"),
+        Choice::new("sensevoice", "SenseVoice（FunASR）"),
+    ]
+}
+
+fn whisper_model_choices() -> Vec<Choice> {
+    WHISPER_MODELS
+        .iter()
+        .map(|model| Choice::new(*model, whisper_model_label(model)))
+        .collect()
+}
+
+fn language_choices() -> Vec<Choice> {
+    WHISPER_LANGUAGES
+        .iter()
+        .map(|code| Choice::new(*code, language_label(code)))
+        .collect()
+}
+
+fn build_selects(
+    window: &mut Window,
+    cx: &mut Context<SettingsPage>,
+    settings: &Settings,
+    models: &[String],
+    version: u64,
+) -> Selects {
+    let model = make_select(window, cx, model_choices(models, &settings.model), &settings.model, true);
+    let engine = make_select(window, cx, engine_choices(), &settings.transcribe_engine, false);
+    let whisper_model = make_select(window, cx, whisper_model_choices(), &settings.whisper_model, false);
+    let language = make_select(window, cx, language_choices(), &settings.whisper_language, true);
+    let subscriptions = vec![
+        cx.subscribe(&model, |this, _, event: &SelectEvent<SearchableVec<Choice>>, cx| {
+            if let SelectEvent::Confirm(Some(value)) = event {
+                if value == CUSTOM_MODEL_ID {
+                    this.update_form(cx, |form, _| form.model_manual = true);
+                } else {
+                    let value = value.clone();
+                    this.update_form(cx, |form, _| {
+                        form.model = value.clone();
+                        form.model_manual = false;
+                    });
+                }
+            }
+        }),
+        cx.subscribe(&engine, |this, _, event: &SelectEvent<SearchableVec<Choice>>, cx| {
+            if let SelectEvent::Confirm(Some(value)) = event {
+                let value = value.clone();
+                this.update_form(cx, |form, _| form.transcribe_engine = value.clone());
+            }
+        }),
+        cx.subscribe(&whisper_model, |this, _, event: &SelectEvent<SearchableVec<Choice>>, cx| {
+            if let SelectEvent::Confirm(Some(value)) = event {
+                let value = value.clone();
+                this.update_form(cx, |form, _| form.whisper_model = value.clone());
+            }
+        }),
+        cx.subscribe(&language, |this, _, event: &SelectEvent<SearchableVec<Choice>>, cx| {
+            if let SelectEvent::Confirm(Some(value)) = event {
+                let value = value.clone();
+                this.update_form(cx, |form, _| form.whisper_language = value.clone());
+            }
+        }),
+    ];
+    Selects {
+        model,
+        engine,
+        whisper_model,
+        language,
+        model_version: version,
+        _subscriptions: subscriptions,
+    }
+}
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, backend: Shared) -> Self {
         let settings = config::get_settings(&backend);
         let form = cx.new(|cx| SettingsForm::new(window, cx, &settings));
+        let selects = Some(build_selects(window, cx, &settings, &[], 0));
         Self {
             backend,
             form: Some(form),
@@ -207,6 +335,8 @@ impl SettingsPage {
             statuses: HashMap::new(),
             progress: HashMap::new(),
             models: Vec::new(),
+            models_version: 0,
+            selects,
             ticker_running: false,
         }
     }
@@ -221,6 +351,7 @@ impl SettingsPage {
         if self.form.is_none() || !self.loaded {
             let settings = config::get_settings(&self.backend);
             self.form = Some(cx.new(|cx| SettingsForm::new(window, cx, &settings)));
+            self.selects = Some(build_selects(window, cx, &settings, &self.models, self.models_version));
             self.loaded = true;
         }
     }
@@ -249,8 +380,8 @@ impl SettingsPage {
             }
             AppEvent::DownloadFinished { key, error } => {
                 // 完成/失败改由事件泵统一弹窗口通知，这里只清理进度并刷新状态。
+                // 合并下载会连续收到多个分项事件，busy 只能由最终完成回调清空。
                 self.progress.remove(key);
-                self.busy = None;
                 if error.is_none() {
                     let status_keys: &[&'static str] = match key.as_str() {
                         "sensevoice-small" | "transcribe-cli" => &["sensevoice"],
@@ -383,12 +514,16 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+    pub(crate) fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         if tab == SettingsTab::Dependencies && self.statuses.is_empty() && self.busy.is_none() {
             self.refresh_all_statuses(cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn active_tab(&self) -> SettingsTab {
+        self.active_tab
     }
 
     fn set_busy(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -429,6 +564,7 @@ impl SettingsPage {
                     page.form = None;
                     page.loaded = false;
                     page.models.clear();
+                    page.models_version = page.models_version.wrapping_add(1);
                     if then_test {
                         page.busy = Some("test".to_string());
                         page.notice = Some((NoticeKind::Success, "设置已保存，正在测试连接…".to_string()));
@@ -485,6 +621,7 @@ impl SettingsPage {
                 match result {
                     Ok(models) => {
                         page.models = models;
+                        page.models_version = page.models_version.wrapping_add(1);
                         if page.models.is_empty() {
                             page.notice = Some((NoticeKind::Error, "接口返回了空的模型列表".to_string()));
                         }
@@ -536,6 +673,7 @@ impl SettingsPage {
                         page.form = None;
                         page.loaded = false;
                         page.models.clear();
+                        page.models_version = page.models_version.wrapping_add(1);
                         page.statuses.clear();
                         page.progress.clear();
                         page.notice = Some((NoticeKind::Success, "已恢复默认设置（API 密钥与预设已清空）".to_string()));
@@ -611,36 +749,20 @@ impl SettingsPage {
         self.set_busy(&busy_key, cx);
         self.progress.clear();
         match key {
-            "sensevoice-model" => {
+            "sensevoice-bundle" => {
                 bridge::run_async(
                     cx,
                     &backend,
-                    async move { dependencies::download_transcription_model(worker, "sensevoice-small".to_string()).await },
+                    async move { dependencies::download_sensevoice_bundle(worker).await },
                     |page, result, cx| page.finish_download("sensevoice", result, cx),
                 );
             }
-            "sensevoice-engine" => {
-                bridge::run_async(
-                    cx,
-                    &backend,
-                    async move { dependencies::download_transcription_engine(worker).await },
-                    |page, result, cx| page.finish_download("sensevoice", result, cx),
-                );
-            }
-            "whisper-engine" => {
-                bridge::run_async(
-                    cx,
-                    &backend,
-                    async move { dependencies::download_whisper_engine(worker).await },
-                    |page, result, cx| page.finish_download("whisper", result, cx),
-                );
-            }
-            "whisper-model" => {
+            "whisper-bundle" => {
                 let model = config::get_settings(&self.backend).whisper_model.clone();
                 bridge::run_async(
                     cx,
                     &backend,
-                    async move { dependencies::download_whisper_model(worker, model).await },
+                    async move { dependencies::download_whisper_bundle(worker, model).await },
                     |page, result, cx| page.finish_download("whisper", result, cx),
                 );
             }
@@ -658,12 +780,13 @@ impl SettingsPage {
             }
         }
     }
-
     fn finish_download(&mut self, status_key: &'static str, result: Result<ModelStatus, String>, cx: &mut Context<Self>) {
         self.busy = None;
         self.progress.clear();
         // 完成/失败提示由事件泵以窗口通知呈现；这里只更新状态，避免双重提示。
-        if let Ok(status) = result {
+        // 合并下载即使有一项失败，也要把已成功安装的部分反映到卡片上。
+        let _ = result;
+        if let Ok(status) = self.fetch_status(status_key) {
             self.statuses.insert(status_key.to_string(), status);
         }
         cx.notify();
@@ -685,23 +808,6 @@ impl SettingsPage {
                 }))
                 .into_any_element(),
         )
-    }
-
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected = SettingsTab::ALL
-            .iter()
-            .position(|tab| *tab == self.active_tab)
-            .unwrap_or(0);
-        TabBar::new("settings-tabs")
-            .underline()
-            .selected_index(selected)
-            .children(SettingsTab::ALL.iter().map(|tab| Tab::new().label(tab.label())))
-            .on_click(cx.listener(|this, index: &usize, _, cx| {
-                if let Some(tab) = SettingsTab::ALL.get(*index) {
-                    this.select_tab(*tab, cx);
-                }
-            }))
-            .into_any_element()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -763,35 +869,85 @@ impl SettingsPage {
 
     // ───────────────────────── 渲染：AI 接口 ─────────────────────────
 
-    fn render_ai_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_ai_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(form) = self.form.clone() else {
             return div().into_any_element();
         };
         let busy = self.busy.clone();
         let any_busy = busy.is_some();
-        let (base_url_input, model_input, api_key_input, ai_timeout_input, retry_times_input, max_keyframes_input, frame_max_side_input, ai_workers_input, current_model) = {
+        let (base_url_input, model_input, api_key_input, ai_timeout_input, retry_times_input, max_keyframes_input, frame_max_side_input, ai_workers_input, current_model, model_manual) = {
             let f = form.read(cx);
             (
                 f.base_url.clone(),
-                f.model.clone(),
+                f.model_input.clone(),
                 f.api_key.clone(),
                 f.ai_timeout.clone(),
                 f.retry_times.clone(),
                 f.max_keyframes.clone(),
                 f.frame_max_side.clone(),
                 f.ai_workers.clone(),
-                f.model.read(cx).value().to_string(),
+                f.model.clone(),
+                f.model_manual,
             )
         };
-        let models = self.models.clone();
+        if let Some(selects) = &mut self.selects {
+            if selects.model_version != self.models_version {
+                let items = model_choices(&self.models, &current_model);
+                let entity = selects.model.clone();
+                let current = current_model.clone();
+                entity.update(cx, |state, cx| {
+                    state.set_items(SearchableVec::new(items), window, cx);
+                    if current.is_empty() {
+                        state.set_selected_index(None, window, cx);
+                    } else {
+                        state.set_selected_value(&current, window, cx);
+                    }
+                });
+                selects.model_version = self.models_version;
+            }
+        }
+        let model_select = self.selects.as_ref().map(|selects| selects.model.clone());
 
         let mut card = self
             .tab_card(&theme)
             .child(section_heading("接口与模型", "OpenAI 兼容接口：/chat/completions 用于分析，/models 用于测试连接与拉取模型列表。", &theme))
             .child(field("API 地址", Some("例如 http://127.0.0.1:3425/v1 或 https://api.example.com/v1"), Input::new(&base_url_input).w_full().into_any_element(), &theme))
             .child(field("API 密钥", Some("仅保存在本机设置文件中；留空表示接口不需要密钥"), Input::new(&api_key_input).w_full().content_type(InputContentType::Password).mask_toggle().into_any_element(), &theme))
-            .child(field("模型名称", Some("填写接口支持的模型 ID，也可以从下方列表选用"), Input::new(&model_input).w_full().into_any_element(), &theme))
+            .child(field(
+                "模型",
+                Some("从已拉取的模型列表选择；需要任意模型 ID 时选择「自定义模型 ID…」"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(model_select, |d, select| {
+                        d.child(Select::new(&select).w_full().placeholder("先拉取模型列表，或选择自定义模型 ID"))
+                    })
+                    .when(model_manual, |d| {
+                        d.child(Input::new(&model_input).w_full().into_any_element()).child(
+                            Button::new("settings-model-use-list")
+                                .ghost()
+                                .small()
+                                .label("从列表选择")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let value = this
+                                        .form
+                                        .as_ref()
+                                        .map(|form| form.read(cx).model_input.read(cx).value().trim().to_string())
+                                        .unwrap_or_default();
+                                    this.update_form(cx, move |form, _| {
+                                        form.model = value.clone();
+                                        form.model_manual = false;
+                                    });
+                                    this.models_version = this.models_version.wrapping_add(1);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+                &theme,
+            ))
             .child(
                 div()
                     .flex()
@@ -821,35 +977,6 @@ impl SettingsPage {
                             .on_click(cx.listener(|this, _, _, cx| this.fetch_models(cx))),
                     ),
             );
-        if !models.is_empty() {
-            let mut chips = div().flex().flex_wrap().gap_2();
-            for (index, name) in models.iter().enumerate() {
-                let selected = name == &current_model;
-                let value = name.clone();
-                chips = chips.child(
-                    Button::new(("settings-model", index))
-                        .label(name.clone())
-                        .outline()
-                        .small()
-                        .selected(selected)
-                        .when(selected, |b| b.text_color(theme.primary))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let value = value.clone();
-                            this.update_form(cx, move |f, cx| {
-                                f.model.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
-                            });
-                        })),
-                );
-            }
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("接口返回的模型（点击选用，保存后生效）"))
-                    .child(chips),
-            );
-        }
 
         let card2 = self
             .tab_card(&theme)
@@ -1162,9 +1289,6 @@ impl SettingsPage {
         let busy = self.busy.is_some();
         let (
             enable_whisper,
-            engine,
-            whisper_model,
-            whisper_language,
             whisper_vad,
             whisper_gpu,
             transcribe_workers_input,
@@ -1179,9 +1303,6 @@ impl SettingsPage {
             let f = form.read(cx);
             (
                 f.enable_whisper,
-                f.transcribe_engine.clone(),
-                f.whisper_model.clone(),
-                f.whisper_language.clone(),
                 f.whisper_vad,
                 f.whisper_gpu,
                 f.transcribe_workers.clone(),
@@ -1195,59 +1316,12 @@ impl SettingsPage {
             )
         };
 
-        // 引擎选择
-        let engine_options: [(&'static str, &'static str); 2] = [
-            ("whisper", "Whisper（whisper.cpp）"),
-            ("sensevoice", "SenseVoice（FunASR）"),
-        ];
-        let mut engine_buttons = div().flex().flex_wrap().items_center().gap_2();
-        for (index, (value, label)) in engine_options.iter().enumerate() {
-            let value = *value;
-            let label = *label;
-            let selected = engine == value;
-            engine_buttons = engine_buttons.child(
-                Button::new(("settings-engine", index))
-                    .label(label)
-                    .outline()
-                    .small()
-                    .selected(selected)
-                    .when(selected, |b| b.text_color(theme.primary))
-                    .on_click(cx.listener(move |this, _, _, cx| this.update_form(cx, |f, _| f.transcribe_engine = value.to_string()))),
-            );
-        }
-
-        // Whisper 模型
-        let mut model_buttons = div().flex().flex_wrap().gap_2();
-        for (index, model) in WHISPER_MODELS.iter().enumerate() {
-            let value = *model;
-            let selected = whisper_model == value;
-            model_buttons = model_buttons.child(
-                Button::new(("settings-whisper-model", index))
-                    .label(whisper_model_label(value))
-                    .outline()
-                    .small()
-                    .selected(selected)
-                    .when(selected, |b| b.text_color(theme.primary))
-                    .on_click(cx.listener(move |this, _, _, cx| this.update_form(cx, |f, _| f.whisper_model = value.to_string()))),
-            );
-        }
-
-        // Whisper 语言
-        let mut lang_buttons = div().flex().flex_wrap().gap_1();
-        for (index, code) in WHISPER_LANGUAGES.iter().enumerate() {
-            let code = *code;
-            let selected = whisper_language == code;
-            lang_buttons = lang_buttons.child(
-                Button::new(("settings-whisper-language", index))
-                    .label(language_label(code))
-                    .outline()
-                    .small()
-                    .selected(selected)
-                    .when(selected, |b| b.text_color(theme.primary))
-                    .on_click(cx.listener(move |this, _, _, cx| this.update_form(cx, |f, _| f.whisper_language = code.to_string()))),
-            );
-        }
-
+        let Some(selects) = self.selects.as_ref() else {
+            return div().into_any_element();
+        };
+        let engine_select = selects.engine.clone();
+        let whisper_model_select = selects.whisper_model.clone();
+        let language_select = selects.language.clone();
         let card1 = self
             .tab_card(&theme)
             .child(section_heading("语音转写", "用语音识别补充 AI 命名依据；未启用时仅分析关键帧与元数据。", &theme))
@@ -1263,14 +1337,14 @@ impl SettingsPage {
                     this.update_form(cx, |f, _| f.enable_whisper = value);
                 }),
             ))
-            .child(field("转写引擎", Some("Whisper 通过 whisper.cpp 运行；SenseVoice 通过 transcribe-cli 运行"), engine_buttons.into_any_element(), &theme))
+            .child(field("转写引擎", Some("Whisper 通过 whisper.cpp 运行；SenseVoice 通过 transcribe-cli 运行"), Select::new(&engine_select).w_full().into_any_element(), &theme))
             .child(field("转写并发数", Some("0 表示自动；数值越大越占内存与显存"), Input::new(&transcribe_workers_input).w_full().into_any_element(), &theme));
 
         let card2 = self
             .tab_card(&theme)
             .child(section_heading("Whisper（whisper.cpp）", "选择 Whisper 引擎时使用；模型与引擎可在「依赖与模型」页下载。", &theme))
-            .child(field("Whisper 模型", Some("模型越大越准确，也越占内存与显存"), model_buttons.into_any_element(), &theme))
-            .child(field("识别语言", Some("自动识别适合多语言视频；指定语言通常更准确"), lang_buttons.into_any_element(), &theme))
+            .child(field("Whisper 模型", Some("模型越大越准确，也越占内存与显存"), Select::new(&whisper_model_select).w_full().into_any_element(), &theme))
+            .child(field("识别语言", Some("自动识别适合多语言视频；指定语言通常更准确"), Select::new(&language_select).w_full().into_any_element(), &theme))
             .child(switch_row(
                 "settings-whisper-gpu",
                 "使用 GPU（CUDA）",
@@ -1458,6 +1532,14 @@ impl SettingsPage {
             (f.ffmpeg_path.clone(), f.ffprobe_path.clone())
         };
         let saved_whisper_model = config::get_settings(&self.backend).whisper_model.clone();
+        let (sensevoice_engine_missing, sensevoice_model_missing) =
+            dependencies::sensevoice_parts(&self.backend);
+        let (whisper_engine_missing, whisper_model_missing) =
+            dependencies::whisper_parts(&self.backend, &saved_whisper_model);
+        let vad_ready = self.statuses.get("whisper-vad").map(|s| s.ready).unwrap_or(false);
+        let sensevoice_busy = busy.as_deref() == Some("download:sensevoice-bundle");
+        let whisper_busy = busy.as_deref() == Some("download:whisper-bundle");
+        let vad_busy = busy.as_deref() == Some("download:whisper-vad");
 
         let mut tools_card = self
             .tab_card(&theme)
@@ -1507,7 +1589,7 @@ impl SettingsPage {
             );
         }
 
-        let sensevoice_buttons = vec![
+        let mut sensevoice_buttons = vec![
             Button::new("settings-check-sensevoice")
                 .outline()
                 .small()
@@ -1517,29 +1599,32 @@ impl SettingsPage {
                 .disabled(any_busy)
                 .on_click(cx.listener(|this, _, _, cx| this.check_status("sensevoice", cx)))
                 .into_any_element(),
-            Button::new("settings-download-sensevoice-model")
-                .outline()
-                .small()
-                .icon(IconName::ArrowDown)
-                .label("下载 SenseVoice 模型")
-                .loading(busy.as_deref() == Some("download:sensevoice-model"))
-                .disabled(any_busy)
-                .on_click(cx.listener(|this, _, _, cx| this.start_download("sensevoice-model", cx)))
-                .into_any_element(),
-            Button::new("settings-download-sensevoice-engine")
-                .outline()
-                .small()
-                .icon(IconName::ArrowDown)
-                .label("下载转写引擎")
-                .loading(busy.as_deref() == Some("download:sensevoice-engine"))
-                .disabled(any_busy)
-                .on_click(cx.listener(|this, _, _, cx| this.start_download("sensevoice-engine", cx)))
-                .into_any_element(),
         ];
+        if sensevoice_engine_missing || sensevoice_model_missing {
+            let label = if sensevoice_engine_missing && sensevoice_model_missing {
+                "下载模型与引擎"
+            } else if sensevoice_model_missing {
+                "下载 SenseVoice 模型"
+            } else {
+                "下载转写引擎"
+            };
+            sensevoice_buttons.push(
+                Button::new("settings-download-sensevoice")
+                    .outline()
+                    .small()
+                    .icon(IconName::ArrowDown)
+                    .label(label)
+                    .tooltip("一次补齐缺失的模型与引擎；已就绪的部分自动跳过")
+                    .loading(sensevoice_busy)
+                    .disabled(any_busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_download("sensevoice-bundle", cx)))
+                    .into_any_element(),
+            );
+        }
         let sensevoice_keys = vec!["sensevoice-small".to_string(), "transcribe-cli".to_string()];
         let sensevoice_card = self.render_status_block("sensevoice", "SenseVoice 模型", &theme, sensevoice_buttons, &sensevoice_keys);
 
-        let whisper_buttons = vec![
+        let mut whisper_buttons = vec![
             Button::new("settings-check-whisper")
                 .outline()
                 .small()
@@ -1549,26 +1634,28 @@ impl SettingsPage {
                 .disabled(any_busy)
                 .on_click(cx.listener(|this, _, _, cx| this.check_status("whisper", cx)))
                 .into_any_element(),
-            Button::new("settings-download-whisper-engine")
-                .outline()
-                .small()
-                .icon(IconName::ArrowDown)
-                .label("下载 Whisper 引擎")
-                .loading(busy.as_deref() == Some("download:whisper-engine"))
-                .disabled(any_busy)
-                .on_click(cx.listener(|this, _, _, cx| this.start_download("whisper-engine", cx)))
-                .into_any_element(),
-            Button::new("settings-download-whisper-model")
-                .outline()
-                .small()
-                .icon(IconName::ArrowDown)
-                .label(format!("下载 ggml-{saved_whisper_model}.bin"))
-                .tooltip("按已保存的 Whisper 模型选择下载；切换模型后请先保存设置")
-                .loading(busy.as_deref() == Some("download:whisper-model"))
-                .disabled(any_busy)
-                .on_click(cx.listener(|this, _, _, cx| this.start_download("whisper-model", cx)))
-                .into_any_element(),
         ];
+        if whisper_engine_missing || whisper_model_missing {
+            let label = if whisper_engine_missing && whisper_model_missing {
+                "下载引擎与模型".to_string()
+            } else if whisper_model_missing {
+                format!("下载模型 ggml-{saved_whisper_model}.bin")
+            } else {
+                "下载 Whisper 引擎".to_string()
+            };
+            whisper_buttons.push(
+                Button::new("settings-download-whisper")
+                    .outline()
+                    .small()
+                    .icon(IconName::ArrowDown)
+                    .label(label)
+                    .tooltip("一次补齐缺失的引擎与模型；已就绪的部分自动跳过")
+                    .loading(whisper_busy)
+                    .disabled(any_busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_download("whisper-bundle", cx)))
+                    .into_any_element(),
+            );
+        }
         let whisper_keys = vec!["whisper-cli".to_string(), format!("whisper-{saved_whisper_model}")];
         let whisper_card = self.render_status_block("whisper", "Whisper 引擎与模型", &theme, whisper_buttons, &whisper_keys);
         let whisper_hint = div()
@@ -1576,7 +1663,7 @@ impl SettingsPage {
             .text_color(theme.muted_foreground)
             .child(format!("下载模型使用已保存的 Whisper 模型选择：{saved_whisper_model}。切换模型后请先保存设置。"));
 
-        let vad_buttons = vec![
+        let mut vad_buttons = vec![
             Button::new("settings-check-whisper-vad")
                 .outline()
                 .small()
@@ -1586,16 +1673,20 @@ impl SettingsPage {
                 .disabled(any_busy)
                 .on_click(cx.listener(|this, _, _, cx| this.check_status("whisper-vad", cx)))
                 .into_any_element(),
-            Button::new("settings-download-whisper-vad")
-                .outline()
-                .small()
-                .icon(IconName::ArrowDown)
-                .label("下载 Silero VAD 模型")
-                .loading(busy.as_deref() == Some("download:whisper-vad"))
-                .disabled(any_busy)
-                .on_click(cx.listener(|this, _, _, cx| this.start_download("whisper-vad", cx)))
-                .into_any_element(),
         ];
+        if !vad_ready {
+            vad_buttons.push(
+                Button::new("settings-download-whisper-vad")
+                    .outline()
+                    .small()
+                    .icon(IconName::ArrowDown)
+                    .label("下载 Silero VAD 模型")
+                    .loading(vad_busy)
+                    .disabled(any_busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_download("whisper-vad", cx)))
+                    .into_any_element(),
+            );
+        }
         let vad_keys = vec!["whisper-vad".to_string()];
         let vad_card = self.render_status_block("whisper-vad", "Silero VAD（跳过静音）", &theme, vad_buttons, &vad_keys);
 
@@ -1791,9 +1882,8 @@ impl Render for SettingsPage {
         self.ensure_form(window, cx);
         let theme = cx.theme().clone();
         let notice = self.render_notice(cx);
-        let tabs = self.render_tabs(cx);
         let content = match self.active_tab {
-            SettingsTab::Ai => self.render_ai_tab(cx),
+            SettingsTab::Ai => self.render_ai_tab(window, cx),
             SettingsTab::Prompt => self.render_prompt_tab(cx),
             SettingsTab::Naming => self.render_naming_tab(cx),
             SettingsTab::Transcribe => self.render_transcribe_tab(cx),
@@ -1825,7 +1915,6 @@ impl Render for SettingsPage {
                             .child("配置 AI 接口、提示词、命名规则与语音转写；外观选择即时生效，其余修改后点击底部「保存设置」生效"),
                     ),
             )
-            .child(div().flex_none().px_6().pt_3().child(tabs))
             .when_some(notice, |d, notice| d.child(div().px_6().pt_3().child(notice)))
             .child(
                 div()

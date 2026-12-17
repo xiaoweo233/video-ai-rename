@@ -4,16 +4,45 @@
 //! 保存/重置成功后用 `SettingsForm::apply_settings` 回填（归一化后的值）。
 
 use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::*;
 
 use crate::app::format;
 use crate::core::types::{PromptPreset, Settings, ThemePreference};
 
+/// Select 的通用选项：显示文案与保存值分离。
+#[derive(Clone)]
+pub struct Choice {
+    pub value: String,
+    pub title: SharedString,
+}
+
+impl Choice {
+    pub fn new(value: impl Into<String>, title: impl Into<SharedString>) -> Self {
+        Self { value: value.into(), title: title.into() }
+    }
+}
+
+impl SearchableListItem for Choice {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
 /// 设置页的全部可编辑字段。
 pub struct SettingsForm {
     // ── AI 接口 ──
     pub base_url: Entity<InputState>,
-    pub model: Entity<InputState>,
+    /// 当前模型 ID（Select 或手动输入的结果，保存时以此为准）。
+    pub model: String,
+    /// 手动输入模型 ID 的输入框（仅在「自定义模型 ID」模式下显示）。
+    pub model_input: Entity<InputState>,
+    pub model_manual: bool,
     pub api_key: Entity<InputState>,
     pub ai_timeout: Entity<InputState>,
     pub retry_times: Entity<InputState>,
@@ -93,7 +122,8 @@ impl SettingsForm {
     /// 用给定设置构建一份新表单（所有 InputState 在此创建）。
     pub fn new(window: &mut Window, cx: &mut Context<Self>, settings: &Settings) -> Self {
         let base_url = text_input(window, cx, "http://127.0.0.1:3425/v1", &settings.base_url);
-        let model = text_input(window, cx, "例如 qwen3.8-27b", &settings.model);
+        let model_value = settings.model.clone();
+        let model_input = text_input(window, cx, "例如 qwen3.8-27b", &settings.model);
         let api_key_value = settings.api_key.clone();
         let api_key = cx.new(|cx| {
             InputState::new(window, cx)
@@ -138,7 +168,9 @@ impl SettingsForm {
 
         Self {
             base_url,
-            model,
+            model: model_value,
+            model_input,
+            model_manual: false,
             api_key,
             ai_timeout,
             retry_times,
@@ -187,7 +219,8 @@ impl SettingsForm {
             entity.update(cx, |state, cx| state.set_value(value, window, cx));
         };
         set_input(&self.base_url, &settings.base_url, window, cx);
-        set_input(&self.model, &settings.model, window, cx);
+        self.model = settings.model.clone();
+        set_input(&self.model_input, &settings.model, window, cx);
         set_input(&self.api_key, &settings.api_key, window, cx);
         set_input(&self.ai_timeout, &settings.ai_timeout.to_string(), window, cx);
         set_input(&self.retry_times, &settings.retry_times.to_string(), window, cx);
@@ -390,7 +423,7 @@ impl SettingsForm {
 
         Ok(Settings {
             base_url: self.base_url.read(cx).value().to_string(),
-            model: self.model.read(cx).value().to_string(),
+            model: self.model.clone(),
             api_key: self.api_key.read(cx).value().to_string(),
             ai_timeout,
             retry_times,

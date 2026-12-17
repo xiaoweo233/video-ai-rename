@@ -1,9 +1,7 @@
 use crate::types::*;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
@@ -11,6 +9,7 @@ use std::time::Instant;
 
 use crate::state::*;
 use crate::rename::*;
+use super::download;
 
 pub(crate) fn tool(name: &str, override_path: &str, app: &Shared) -> Option<String> {
     let mut paths = Vec::new();
@@ -81,7 +80,6 @@ pub(crate) const ENGINE_MIN_SIZE: u64 = 2_000_000;
 
 pub(crate) const ENGINE_MAX_SIZE: u64 = 120_000_000;
 
-pub(crate) const DOWNLOAD_CHUNK: u64 = 8 * 1024 * 1024;
 
 pub(crate) const SENSEVOICE_LOCAL: &str = "D:/qita/ai/Hammy-rust-0.3.5/transcribe/models/handy-computer/SenseVoiceSmall-gguf/SenseVoiceSmall-Q8_0.gguf";
 
@@ -265,6 +263,9 @@ pub(crate) async fn download_transcription_model(
     app: Shared,
     model: String) -> Result<ModelStatus, String> {
     let target = model_path(&model)?;
+    if valid_sensevoice(&target) {
+        return sensevoice_status(&app);
+    }
     {
         let mut active = app.model_downloads.lock().map_err(|e| e.to_string())?;
         if !active.insert(model.clone()) {
@@ -272,7 +273,35 @@ pub(crate) async fn download_transcription_model(
         }
     }
     log(&app, "INFO", "开始下载 SenseVoice 模型", None);
-    let result = download_sensevoice(&app, &target, &model).await;
+    let result = async {
+        fs::create_dir_all(target.parent().ok_or("模型目录无效")?)
+            .map_err(|e| format!("创建模型目录失败：{e}"))?;
+        let temp = target.with_extension(format!("{}.part", unique_id()));
+        let urls = [
+            format!("https://hf-mirror.com/{SENSEVOICE_MODEL}"),
+            format!("https://huggingface.co/{SENSEVOICE_MODEL}"),
+        ];
+        if let Err(e) = download::download_file(&app, &urls, &temp, SENSEVOICE_MIN_SIZE, 1_000_000_000, &model, Some(b"GGUF")).await {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        if !valid_sensevoice(&temp) {
+            let _ = fs::remove_file(&temp);
+            return Err("模型体积或 GGUF 文件头无效，已拒绝安装".into());
+        }
+        if let Err(e) = safe_move(&temp, &target) {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
+            model: model.clone(),
+            downloaded: 0,
+            total: None,
+            stage: "complete".into(),
+        }));
+        Ok::<(), String>(())
+    }
+    .await;
     app.model_downloads
         .lock()
         .map_err(|e| e.to_string())?
@@ -304,23 +333,15 @@ pub(crate) async fn download_transcription_engine(
             return sensevoice_status(&app);
         }
     }
-    log(&app,
-        "INFO",
-        "开始下载转写引擎（transcribefile）",
-        None,
-    );
+    log(&app, "INFO", "开始下载转写引擎（transcribefile）", None);
     let result = async {
         fs::create_dir_all(&dest).map_err(|e| format!("创建引擎目录失败：{e}"))?;
         let target = dest.join(cli_name());
         if target.exists() {
-            return Err(format!(
-                "{} 已存在但无法运行；请手动删除后重试",
-                target.display()
-            ));
+            return Err(format!("{} 已存在但无法运行；请手动删除后重试", target.display()));
         }
         let temp = dest.join(format!("engine-{}.part", unique_id()));
-        let downloaded = download_engine_file(&app, &temp).await;
-        if let Err(e) = downloaded {
+        if let Err(e) = download_engine_file(&app, &temp).await {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
@@ -332,36 +353,27 @@ pub(crate) async fn download_transcription_engine(
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
-        let found = transcribe_cli_path(&settings);
-        if found.is_none() {
+        if transcribe_cli_path(&settings).is_none() {
             return Err("引擎已下载，但未找到可用的 transcribe-cli.exe；请手动填写引擎路径".into());
         }
         let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
-                model: "transcribe-cli".into(),
-                downloaded: 0,
-                total: None,
-                stage: "complete".into(),
-            }));
+            model: "transcribe-cli".into(),
+            downloaded: 0,
+            total: None,
+            stage: "complete".into(),
+        }));
         Ok::<(), String>(())
     }
     .await;
-    app.model_downloads
-        .lock()
-        .map_err(|e| e.to_string())?
-        .remove("transcribe-cli");
+    app.model_downloads.lock().map_err(|e| e.to_string())?.remove("transcribe-cli");
     match &result {
         Ok(()) => log(&app, "INFO", "转写引擎下载并安装完成", None),
-        Err(e) => log(&app,
-            "ERROR",
-            &format!("转写引擎下载失败：{e}"),
-            None,
-        ),
+        Err(e) => log(&app, "ERROR", &format!("转写引擎下载失败：{e}"), None),
     }
     emit_download_finished(&app, "transcribe-cli", result.as_ref().err().cloned());
     result?;
     sensevoice_status(&app)
 }
-
 
 // A PE executable starts with "MZ"; this rejects an HTML error page saved instead.
 pub(crate) fn verify_pe(path: &Path) -> Result<(), String> {
@@ -374,202 +386,19 @@ pub(crate) fn verify_pe(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-
-// Multi-part ranged download so one slow connection does not stall the whole file.
+// 单文件转写引擎同样交给统一下载器：并发探测、分片并行、失败换源。
 pub(crate) async fn download_engine_file(app: &Shared, target: &Path) -> Result<u64, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(1200))
-        .build()
-        .map_err(|e| e.to_string())?;
     let official = format!(
         "https://github.com/mozilla-ai/llamafile/releases/download/{ENGINE_TAG}/{ENGINE_FILE}"
     );
     let urls = [
         format!("https://ghfast.top/{official}"),
         format!("https://ghproxy.net/{official}"),
+        format!("https://gh-proxy.com/{official}"),
+        format!("https://gh.llkk.cc/{official}"),
         official.clone(),
     ];
-
-    let mut total: Option<u64> = None;
-    let mut chosen: Option<String> = None;
-    for url in &urls {
-        match client.head(url).send().await {
-            Ok(r) if r.status().is_success() => {
-                total = r.content_length();
-                if total.is_some_and(|s| s >= ENGINE_MIN_SIZE && s <= ENGINE_MAX_SIZE) {
-                    chosen = Some(url.clone());
-                    break;
-                }
-            }
-            _ => {}
-        }
-        // Some mirrors reject HEAD; fall back to a one-byte ranged GET for the size.
-        if let Ok(r) = client
-            .get(url)
-            .header(reqwest::header::RANGE, "bytes=0-0")
-            .send()
-            .await
-        {
-            let size = r
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.rsplit('/').next())
-                .and_then(|v| v.trim().parse::<u64>().ok());
-            if size.is_some_and(|s| s >= ENGINE_MIN_SIZE && s <= ENGINE_MAX_SIZE) {
-                total = size;
-                chosen = Some(url.clone());
-                break;
-            }
-        }
-    }
-    let total = total.filter(|s| *s >= ENGINE_MIN_SIZE && *s <= ENGINE_MAX_SIZE);
-    let Some((url, total)) = chosen.zip(total) else {
-        return Err(
-            "镜像与官方源均未返回有效引擎大小；请检查网络或手动放置 transcribe-cli.exe".into(),
-        );
-    };
-
-    let file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .open(target)
-        .map_err(|e| format!("创建下载文件失败：{e}"))?;
-    file.set_len(total).map_err(|e| e.to_string())?;
-    let file = Arc::new(std::sync::Mutex::new(file));
-    let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let throttle = Arc::new(ProgressThrottle::new());
-
-    let workers = 4u64;
-    let mut tasks = Vec::new();
-    for index in 0..workers {
-        let client = client.clone();
-        let url = url.clone();
-        let file = file.clone();
-        let progress = progress.clone();
-        let app = app.clone();
-        let throttle = throttle.clone();
-        tasks.push(tokio::spawn(async move {
-            let chunk = DOWNLOAD_CHUNK;
-            let mut start = index * chunk;
-            while start < total {
-                let end = (start + chunk - 1).min(total - 1);
-                let mut response = client
-                    .get(&url)
-                    .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
-                    .send()
-                    .await
-                    .map_err(|e| format!("引擎分片下载失败：{e}"))?;
-                if !response.status().is_success() {
-                    return Err(format!("引擎分片返回 HTTP {}", response.status()));
-                }
-                let expected = end - start + 1;
-                let written = write_range_stream(&app, &mut response, &file, start, &progress, total, "transcribe-cli", &throttle).await?;
-                if written != expected {
-                    return Err(format!("引擎分片长度不符：期望 {expected}，实际 {written}"));
-                }
-                start += chunk * workers;
-            }
-            Ok::<(), String>(())
-        }));
-    }
-    let mut failure = None;
-    for task in tasks {
-        match task.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => failure = Some(e),
-            Err(e) => failure = Some(format!("引擎下载任务异常：{e}")),
-        }
-    }
-    if let Some(e) = failure {
-        return Err(e);
-    }
-    let guard = file.lock().unwrap();
-    guard.sync_all().map_err(|e| e.to_string())?;
-    let size = guard.metadata().map_err(|e| e.to_string())?.len();
-    drop(guard);
-    if size != total {
-        return Err(format!("引擎文件大小不符：期望 {total}，实际 {size}"));
-    }
-    emit_progress(app, "transcribe-cli", total, Some(total), "downloading");
-    Ok(size)
-}
-
-
-pub(crate) async fn download_sensevoice(
-    app: &Shared,
-    target: &Path,
-    model: &str,
-) -> Result<(), String> {
-    if valid_sensevoice(target) {
-        return Ok(());
-    }
-    if target.exists() {
-        return Err("目标文件已存在但验证未通过，请手动备份或移走后重试，不会覆盖已有文件".into());
-    }
-    fs::create_dir_all(target.parent().ok_or("模型目录无效")?)
-        .map_err(|e| format!("创建模型目录失败：{e}"))?;
-    let temp = target.with_extension(format!("{}.part", unique_id()));
-    let result = async {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(900))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let mut response = None;
-        for host in ["https://hf-mirror.com", "https://huggingface.co"] {
-            let url = format!("{host}/{SENSEVOICE_MODEL}");
-            if let Ok(r) = client.get(url).send().await {
-                if r.status().is_success() {
-                    response = Some(r);
-                    break;
-                }
-            }
-        }
-        let mut response =
-            response.ok_or("国内 HF 镜像与官方源均无法连接；请检查网络或手动放置 GGUF 模型")?;
-        let total = response.content_length();
-        if total.is_some_and(|size| size < SENSEVOICE_MIN_SIZE || size > 1_000_000_000) {
-            return Err("模型响应大小异常，拒绝下载".into());
-        }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| e.to_string())?;
-        let mut downloaded = 0u64;
-        let throttle = ProgressThrottle::new();
-        while let Some(bytes) = response
-            .chunk()
-            .await
-            .map_err(|e| format!("模型下载中断：{e}"))?
-        {
-            downloaded += bytes.len() as u64;
-            if downloaded > 1_000_000_000 {
-                return Err("模型超过大小上限".into());
-            }
-            file.write_all(&bytes)
-                .map_err(|e| format!("保存模型失败：{e}"))?;
-            if throttle.ready() {
-                emit_progress(app, model, downloaded, total, "downloading");
-            }
-        }
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        if total.is_some_and(|expected| expected != downloaded) || !valid_sensevoice(&temp) {
-            return Err("模型不完整或 GGUF 文件头无效，已拒绝安装".into());
-        }
-        safe_move(&temp, target)?; // no overwrite, atomic on the same filesystem on Windows
-        emit_progress(app, model, downloaded, total, "complete");
-        Ok(())
-    }
-    .await;
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    download::download_file(app, &urls, target, ENGINE_MIN_SIZE, ENGINE_MAX_SIZE, "transcribe-cli", None).await
 }
 
 // ==================== Whisper (whisper.cpp 独立引擎) ====================
@@ -848,7 +677,7 @@ pub(crate) async fn download_whisper_vad_model(
             format!("https://huggingface.co/{WHISPER_VAD_REL}"),
         ];
         let temp = target.with_extension(format!("{}.part", unique_id()));
-        if let Err(e) = ranged_download(&app, &urls, &temp, WHISPER_VAD_MIN, WHISPER_VAD_MAX, &key, None).await {
+        if let Err(e) = download::download_file(&app, &urls, &temp, WHISPER_VAD_MIN, WHISPER_VAD_MAX, &key, None).await {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
@@ -872,207 +701,6 @@ pub(crate) async fn download_whisper_vad_model(
     emit_download_finished(&app, &key, result.as_ref().err().cloned());
     result?;
     whisper_vad_status(&app)
-}
-
-async fn ranged_download(
-    app: &Shared,
-    urls: &[String],
-    target: &Path,
-    min: u64,
-    max: u64,
-    key: &str,
-    magic: Option<&[u8]>,
-) -> Result<u64, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(3600))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut errors: Vec<String> = Vec::new();
-    for url in urls {
-        let host = url.split('/').nth(2).unwrap_or(url.as_str()).to_owned();
-        // 探测：跟随重定向，拿到最终直链与总大小，并判断是否支持 Range。
-        let probe = match client
-            .get(url)
-            .header(reqwest::header::RANGE, "bytes=0-0")
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(format!("{host}：{e}"));
-                continue;
-            }
-        };
-        let status = probe.status();
-        if !status.is_success() {
-            errors.push(format!("{host}：HTTP {status}"));
-            continue;
-        }
-        let ranged = status.as_u16() == 206;
-        let final_url = probe.url().to_string();
-        let total = response_total(&probe).or_else(|| probe.content_length());
-        drop(probe);
-        let Some(total) = total else {
-            errors.push(format!("{host}：无法获取文件大小"));
-            continue;
-        };
-        if total < min || total > max {
-            errors.push(format!("{host}：体积 {total} 不在允许范围 {min}..{max}"));
-            continue;
-        }
-        let result = if ranged {
-            chunked_download(app, &client, &final_url, total, target, key).await
-        } else {
-            stream_download(app, &client, &final_url, total, target, key).await
-        };
-        match result {
-            Ok(size) => {
-                if let Some(magic) = magic {
-                    if !check_magic(target, magic) {
-                        let _ = fs::remove_file(target);
-                        errors.push(format!("{host}：文件头校验失败"));
-                        continue;
-                    }
-                }
-                return Ok(size);
-            }
-            Err(e) => {
-                let _ = fs::remove_file(target);
-                errors.push(format!("{host}：{e}"));
-            }
-        }
-    }
-    Err(format!("所有下载源均失败：{}", errors.join("；")))
-}
-
-fn check_magic(target: &Path, magic: &[u8]) -> bool {
-    let Ok(mut f) = fs::File::open(target) else {
-        return false;
-    };
-    let mut buf = vec![0u8; magic.len()];
-    f.read_exact(&mut buf).is_ok() && buf == magic
-}
-
-// 分片并行下载：16 线程、每片 DOWNLOAD_CHUNK（8MB）。
-async fn chunked_download(
-    app: &Shared,
-    client: &reqwest::Client,
-    url: &str,
-    total: u64,
-    target: &Path,
-    key: &str,
-) -> Result<u64, String> {
-    let file = fs::OpenOptions::new()
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .open(target)
-        .map_err(|e| format!("创建下载文件失败：{e}"))?;
-    file.set_len(total).map_err(|e| e.to_string())?;
-    let file = Arc::new(std::sync::Mutex::new(file));
-    let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let throttle = Arc::new(ProgressThrottle::new());
-    let workers = 16u64;
-    let chunk = DOWNLOAD_CHUNK;
-    let mut tasks = Vec::new();
-    for index in 0..workers {
-        let client = client.clone();
-        let url = url.to_owned();
-        let file = file.clone();
-        let progress = progress.clone();
-        let app = app.clone();
-        let key = key.to_string();
-        let throttle = throttle.clone();
-        tasks.push(tokio::spawn(async move {
-            let mut start = index * chunk;
-            while start < total {
-                let end = (start + chunk - 1).min(total - 1);
-                let mut response = client
-                    .get(&url)
-                    .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
-                    .send()
-                    .await
-                    .map_err(|e| format!("分片下载失败：{e}"))?;
-                if response.status().as_u16() != 206 && !response.status().is_success() {
-                    return Err(format!("分片返回 HTTP {}", response.status()));
-                }
-                let expected = end - start + 1;
-                let written = write_range_stream(&app, &mut response, &file, start, &progress, total, &key, &throttle).await?;
-                if written != expected {
-                    return Err(format!("分片长度不符：期望 {expected}，实际 {written}"));
-                }
-                start += chunk * workers;
-            }
-            Ok::<(), String>(())
-        }));
-    }
-    let mut failure = None;
-    for task in tasks {
-        match task.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => failure = Some(e),
-            Err(e) => failure = Some(format!("下载任务异常：{e}")),
-        }
-    }
-    if let Some(e) = failure {
-        return Err(e);
-    }
-    let guard = file.lock().unwrap();
-    guard.sync_all().map_err(|e| e.to_string())?;
-    let size = guard.metadata().map_err(|e| e.to_string())?.len();
-    drop(guard);
-    if size != total {
-        return Err(format!("文件大小不符：期望 {total}，实际 {size}"));
-    }
-    emit_progress(app, key, total, Some(total), "downloading");
-    Ok(size)
-}
-
-// 单流下载：服务器不支持 Range（如部分镜像/CDN）时的回退。
-async fn stream_download(
-    app: &Shared,
-    client: &reqwest::Client,
-    url: &str,
-    total: u64,
-    target: &Path,
-    key: &str,
-) -> Result<u64, String> {
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("打开下载流失败：{e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
-    }
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(target)
-        .map_err(|e| format!("创建下载文件失败：{e}"))?;
-    let mut written = 0u64;
-    let throttle = ProgressThrottle::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                file.write_all(&chunk).map_err(|e| format!("写入失败：{e}"))?;
-                written += chunk.len() as u64;
-                if throttle.ready() {
-                    emit_progress(app, key, written, Some(total), "downloading");
-                }
-            }
-            Ok(None) => break,
-            Err(e) => return Err(format!("下载中断：{e}")),
-        }
-    }
-    file.sync_all().ok();
-    drop(file);
-    if written != total {
-        return Err(format!("文件大小不符：期望 {total}，实际 {written}"));
-    }
-    emit_progress(app, key, written, Some(total), "downloading");
-    Ok(written)
 }
 
 fn extract_zip(zip: &Path, dest: &Path) -> Result<(), String> {
@@ -1133,7 +761,7 @@ pub(crate) async fn download_whisper_engine(
             official.clone(),
         ];
         let temp = dir.join(format!("engine-{}.part", unique_id()));
-        if let Err(e) = ranged_download(&app, &urls, &temp, WHISPER_ENGINE_MIN, WHISPER_ENGINE_MAX, "whisper-cli", Some(b"PK\x03\x04")).await {
+        if let Err(e) = download::download_file(&app, &urls, &temp, WHISPER_ENGINE_MIN, WHISPER_ENGINE_MAX, "whisper-cli", Some(b"PK\x03\x04")).await {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
@@ -1188,7 +816,7 @@ pub(crate) async fn download_whisper_model(
             format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{file}"),
         ];
         let temp = target.with_extension(format!("{}.part", unique_id()));
-        if let Err(e) = ranged_download(&app, &urls, &temp, lo, hi, &key, None).await {
+        if let Err(e) = download::download_file(&app, &urls, &temp, lo, hi, &key, None).await {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
@@ -1214,36 +842,118 @@ pub(crate) async fn download_whisper_model(
     whisper_status(&app)
 }
 
-// 从响应头取文件总大小：优先 Content-Range 的总量，其次 Content-Length。
-fn response_total(response: &reqwest::Response) -> Option<u64> {
-    if let Some(value) = response
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(total) = value.rsplit('/').next().and_then(|v| v.trim().parse::<u64>().ok()) {
-            return Some(total);
-        }
-    }
-    response.content_length()
+// ==================== 合并下载（每张卡片一个按钮） ====================
+
+/// 判断 Whisper 卡片还缺哪些部分，返回 `(引擎缺失, 模型缺失)`。
+/// 模型按「当前已保存的选择」核对；手动路径优先。
+pub(crate) fn whisper_parts(app: &Shared, model: &str) -> (bool, bool) {
+    let settings = app.inner.lock().unwrap().settings.clone();
+    let engine_missing = whisper_cli_path(&settings).is_none();
+    let manual = manual_path(&settings.whisper_model_path, &format!("ggml-{model}.bin"))
+        .filter(|p| p.is_file());
+    let model_missing = match manual {
+        Some(_) => false,
+        None => whisper_model_path(model)
+            .map(|p| !valid_whisper_model(&p, model))
+            .unwrap_or(true),
+    };
+    (engine_missing, model_missing)
 }
 
+/// 判断 SenseVoice 卡片还缺哪些部分，返回 `(引擎缺失, 模型缺失)`。
+pub(crate) fn sensevoice_parts(app: &Shared) -> (bool, bool) {
+    let settings = app.inner.lock().unwrap().settings.clone();
+    (transcribe_cli_path(&settings).is_none(), sensevoice_model(&settings).is_none())
+}
+
+/// 一次补齐 Whisper 卡片的所有缺失项：引擎与模型并行下载，已就绪的部分跳过。
+pub(crate) async fn download_whisper_bundle(
+    app: Shared,
+    model: String,
+) -> Result<ModelStatus, String> {
+    let settings = app.inner.lock().unwrap().settings.clone();
+    let (engine_missing, model_missing) = whisper_parts(&app, &model);
+    let _ = &settings;
+    let engine_fut = async {
+        if engine_missing {
+            download_whisper_engine(app.clone()).await.map(|_| ())
+        } else {
+            Ok::<(), String>(())
+        }
+    };
+    let model_fut = async {
+        if model_missing {
+            download_whisper_model(app.clone(), model.clone()).await.map(|_| ())
+        } else {
+            Ok::<(), String>(())
+        }
+    };
+    let (engine, model_result) = tokio::join!(engine_fut, model_fut);
+    let mut errors = Vec::new();
+    if let Err(e) = engine {
+        errors.push(format!("Whisper 引擎：{e}"));
+    }
+    if let Err(e) = model_result {
+        errors.push(format!("Whisper 模型：{e}"));
+    }
+    let status = whisper_status(&app)?;
+    if errors.is_empty() {
+        Ok(status)
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
+/// 一次补齐 SenseVoice 卡片的所有缺失项：引擎与模型并行下载，已就绪的部分跳过。
+pub(crate) async fn download_sensevoice_bundle(app: Shared) -> Result<ModelStatus, String> {
+    let (engine_missing, model_missing) = sensevoice_parts(&app);
+    let engine_fut = async {
+        if engine_missing {
+            download_transcription_engine(app.clone()).await.map(|_| ())
+        } else {
+            Ok::<(), String>(())
+        }
+    };
+    let model_fut = async {
+        if model_missing {
+            download_transcription_model(app.clone(), "sensevoice-small".to_string())
+                .await
+                .map(|_| ())
+        } else {
+            Ok::<(), String>(())
+        }
+    };
+    let (engine, model_result) = tokio::join!(engine_fut, model_fut);
+    let mut errors = Vec::new();
+    if let Err(e) = engine {
+        errors.push(format!("转写引擎：{e}"));
+    }
+    if let Err(e) = model_result {
+        errors.push(format!("SenseVoice 模型：{e}"));
+    }
+    let status = sensevoice_status(&app)?;
+    if errors.is_empty() {
+        Ok(status)
+    } else {
+        Err(errors.join("；"))
+    }
+}
 // ==================== 下载进度上报辅助 ====================
 
 /// 下载进度事件的最小间隔（约 200ms），避免每个网络块都触发一次界面重绘。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(200);
 
 /// 简单的节流器：首次立即放行，之后间隔不足 `PROGRESS_EMIT_INTERVAL` 时跳过。
-struct ProgressThrottle {
+pub(crate) struct ProgressThrottle {
     last: Mutex<Option<Instant>>,
 }
 
 impl ProgressThrottle {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { last: Mutex::new(None) }
     }
 
-    fn ready(&self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
         let mut last = self.last.lock().unwrap();
         match *last {
             Some(t) if t.elapsed() < PROGRESS_EMIT_INTERVAL => false,
@@ -1255,48 +965,13 @@ impl ProgressThrottle {
     }
 }
 
-fn emit_progress(app: &Shared, key: &str, downloaded: u64, total: Option<u64>, stage: &str) {
+pub(crate) fn emit_progress(app: &Shared, key: &str, downloaded: u64, total: Option<u64>, stage: &str) {
     let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
         model: key.to_string(),
         downloaded,
         total,
         stage: stage.to_string(),
     }));
-}
-
-/// 把一个 HTTP Range 响应的正文逐块写到文件的 `start` 偏移处，并累计共享进度。
-/// 返回本片实际写入的字节数。
-async fn write_range_stream(
-    app: &Shared,
-    response: &mut reqwest::Response,
-    file: &Mutex<std::fs::File>,
-    start: u64,
-    progress: &std::sync::atomic::AtomicU64,
-    total: u64,
-    key: &str,
-    throttle: &ProgressThrottle,
-) -> Result<u64, String> {
-    use std::io::{Seek, SeekFrom};
-    let mut written = 0u64;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| format!("读取分片数据失败：{e}"))?
-    {
-        {
-            let mut guard = file.lock().unwrap();
-            guard
-                .seek(SeekFrom::Start(start + written))
-                .map_err(|e| e.to_string())?;
-            guard.write_all(&chunk).map_err(|e| e.to_string())?;
-        }
-        written += chunk.len() as u64;
-        let done = progress.fetch_add(chunk.len() as u64, Ordering::Relaxed) + chunk.len() as u64;
-        if throttle.ready() {
-            emit_progress(app, key, done, Some(total), "downloading");
-        }
-    }
-    Ok(written)
 }
 
 /// 下载结束（成功或失败）时发出通知事件；由界面事件泵决定是否弹出提示。

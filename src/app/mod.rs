@@ -15,9 +15,12 @@ pub mod theme;
 use std::path::PathBuf;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem, SidebarToggleButton,
+};
+use gpui_kit::component::Side;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{IconName, Selectable as _, StyledExt};
+use gpui_kit::component::{IconName, StyledExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -28,7 +31,7 @@ use crate::core::types::{Settings, ThemePreference};
 
 use logs::LogsPage;
 use queue::QueuePage;
-use settings::SettingsPage;
+use settings::{SettingsPage, SettingsTab};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -45,6 +48,7 @@ pub struct AppView {
     pub logs: Entity<LogsPage>,
     pub ready: bool,
     pub config_path: String,
+    sidebar_collapsed: bool,
     _appearance_subscription: Subscription,
 }
 
@@ -70,6 +74,7 @@ impl AppView {
             logs,
             ready,
             config_path,
+            sidebar_collapsed: false,
             _appearance_subscription: appearance_subscription,
         }
     }
@@ -84,81 +89,117 @@ impl AppView {
         cx.notify();
     }
 
-    fn nav_item(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        icon: IconName,
-        page: Page,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.page == page;
-        let theme = cx.theme().clone();
-        Button::new(id)
-            .label(label)
-            .icon(icon)
-            .ghost()
-            .selected(selected)
-            .w_full()
-            .justify_start()
-            .when(selected, |b| b.text_color(theme.primary).font_semibold())
-            .on_click(cx.listener(move |this, _, window, cx| this.go(page, window, cx)))
+    fn open_settings_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Settings;
+        self.settings.update(cx, |page, cx| {
+            page.select_tab(tab, cx);
+            page.on_activate(window, cx);
+        });
+        cx.notify();
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let collapsed = self.sidebar_collapsed;
         let count = self.queue.read(cx).items.len();
-        div()
-            .w_48()
-            .h_full()
-            .flex_none()
+        let active_tab = self.settings.read(cx).active_tab();
+        let tabs: Vec<SidebarMenuItem> = SettingsTab::ALL
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, tab)| {
+                SidebarMenuItem::new(tab.label())
+                    .id(("settings-tab", index))
+                    .active(self.page == Page::Settings && active_tab == tab)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_settings_tab(tab, window, cx)
+                    }))
+            })
+            .collect();
+        let settings_item = SidebarMenuItem::new("设置")
+            .id("nav-settings")
+            .icon(IconName::Settings)
+            .active(self.page == Page::Settings)
+            .click_to_open(true)
+            .default_open(self.page == Page::Settings)
+            .on_click(cx.listener(|this, _, window, cx| this.go(Page::Settings, window, cx)))
+            .children(tabs);
+        let menu = SidebarMenu::new()
+            .child(
+                SidebarMenuItem::new("队列")
+                    .id("nav-queue")
+                    .icon(IconName::Inbox)
+                    .active(self.page == Page::Queue)
+                    .on_click(cx.listener(|this, _, window, cx| this.go(Page::Queue, window, cx))),
+            )
+            .child(settings_item)
+            .child(
+                SidebarMenuItem::new("日志")
+                    .id("nav-logs")
+                    .icon(IconName::FileText)
+                    .active(self.page == Page::Logs)
+                    .on_click(cx.listener(|this, _, window, cx| this.go(Page::Logs, window, cx))),
+            );
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .when(!collapsed, |d| d.justify_between())
+            .when(collapsed, |d| d.justify_center())
+            .when(!collapsed, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(theme.sidebar_foreground)
+                                .child("视频 AI 改名器"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("关键帧分析 · 智能命名 · 归档"),
+                        ),
+                )
+            })
+            .child(
+                SidebarToggleButton::new()
+                    .side(Side::Left)
+                    .collapsed(collapsed)
+                    .accessibility_label(if collapsed { "展开侧边栏" } else { "折叠侧边栏" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_collapsed = !this.sidebar_collapsed;
+                        cx.notify();
+                    })),
+            );
+        let footer = div()
             .flex()
             .flex_col()
             .gap_1()
-            .p_3()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .child(
-                div()
-                    .px_2()
-                    .pt_2()
-                    .pb_4()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_semibold()
-                            .text_color(theme.sidebar_foreground)
-                            .child("视频 AI 改名器"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("关键帧分析 · 智能命名 · 归档"),
-                    ),
-            )
-            .child(self.nav_item("nav-queue", "队列", IconName::Inbox, Page::Queue, cx))
-            .child(self.nav_item("nav-settings", "设置", IconName::Settings, Page::Settings, cx))
-            .child(self.nav_item("nav-logs", "日志", IconName::FileText, Page::Logs, cx))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .px_2()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("队列 {} 项", count))
-                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-            )
+            .px_2()
+            .py_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .when(!collapsed, |d| {
+                d.child(format!("队列 {count} 项"))
+                    .child(format!("v{}", env!("CARGO_PKG_VERSION")))
+            });
+        Sidebar::<SidebarMenu>::new("app-sidebar")
+            .w(px(232.))
+            .collapsible(SidebarCollapsible::Icon)
+            .collapsed(collapsed)
+            .header(header)
+            .footer(footer)
+            .child(menu)
     }
-
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let items = self.queue.read(cx).items.len();
