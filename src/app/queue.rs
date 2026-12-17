@@ -1,12 +1,15 @@
 //! 队列页：导入视频、批量/单个分析、审批改名与详情编辑。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariants, DropdownButton};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
@@ -44,6 +47,41 @@ pub enum NoticeKind {
     Error,
 }
 
+const DETAIL_WIDTH: f32 = 340.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueViewMode {
+    LargeIcons,
+    SmallIcons,
+    Details,
+}
+
+impl QueueViewMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::LargeIcons => "大图标",
+            Self::SmallIcons => "小图标",
+            Self::Details => "详细信息",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::LargeIcons => IconName::GalleryVerticalEnd,
+            Self::SmallIcons => IconName::LayoutDashboard,
+            Self::Details => IconName::FileText,
+        }
+    }
+
+    fn thumbnail_size(self) -> (f32, f32) {
+        match self {
+            Self::LargeIcons => (160., 90.),
+            Self::SmallIcons => (72., 40.),
+            Self::Details => (96., 54.),
+        }
+    }
+}
+
 pub struct QueuePage {
     pub(crate) backend: Shared,
     pub(crate) items: Vec<QueueItem>,
@@ -59,11 +97,25 @@ pub struct QueuePage {
     pub(crate) title_shown: Option<String>,
     /// 标题输入框的变更订阅；随输入框重建而替换。
     pub(crate) title_subs: Vec<Subscription>,
+    pub(crate) view_mode: QueueViewMode,
+    pub(crate) search: String,
+    pub(crate) search_input: Entity<InputState>,
+    _search_sub: Subscription,
+    pub(crate) queue_scroll: gpui::ScrollHandle,
+    pub(crate) detail_collapsed: bool,
+    thumb_pending: HashSet<String>,
 }
 
 impl QueuePage {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>, backend: Shared) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, backend: Shared) -> Self {
         let items = queue::get_queue(&backend);
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索文件名或建议标题"));
+        let search_sub = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.search = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
         Self {
             backend,
             items,
@@ -75,6 +127,13 @@ impl QueuePage {
             title_for: None,
             title_shown: None,
             title_subs: Vec::new(),
+            view_mode: QueueViewMode::LargeIcons,
+            search: String::new(),
+            search_input,
+            _search_sub: search_sub,
+            queue_scroll: gpui::ScrollHandle::new(),
+            detail_collapsed: false,
+            thumb_pending: HashSet::new(),
         }
     }
 
@@ -100,7 +159,7 @@ impl QueuePage {
         }
     }
 
-    pub(crate) fn reload(&mut self, _cx: &mut Context<Self>) {
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         self.items = queue::get_queue(&self.backend);
         if let Some(selected) = &self.selected {
             if !self.items.iter().any(|i| &i.id == selected) {
@@ -111,8 +170,100 @@ impl QueuePage {
                 self.title_subs.clear();
             }
         }
+        self.ensure_thumbnails(cx);
     }
 
+    fn visible_items(&self) -> Vec<&QueueItem> {
+        let query = self.search.trim().to_lowercase();
+        self.items
+            .iter()
+            .filter(|item| {
+                if query.is_empty() {
+                    return true;
+                }
+                let mut haystack = item.file_name.to_lowercase();
+                if let Some(suggestion) = &item.suggestion {
+                    haystack.push(' ');
+                    haystack.push_str(&suggestion.title.to_lowercase());
+                    haystack.push(' ');
+                    haystack.push_str(&suggestion.proposed_name.to_lowercase());
+                }
+                haystack.contains(&query)
+            })
+            .collect()
+    }
+
+    fn ensure_thumbnails(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .items
+            .iter()
+            .filter(|item| item.thumbnail.is_none() && !self.thumb_pending.contains(&item.id))
+            .take(50)
+            .map(|item| item.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.thumb_pending.insert(id.clone());
+        }
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            for id in ids {
+                let _ = rename::get_thumbnail(backend.clone(), id.clone()).await;
+                let _ = this.update(cx, |page, cx| {
+                    page.thumb_pending.remove(&id);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn undo_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self
+            .items
+            .iter()
+            .rev()
+            .find(|item| item.status == "renamed")
+            .map(|item| item.id.clone())
+        {
+            self.item_action("undo", id, cx);
+        }
+    }
+
+    fn approve_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .items
+            .iter()
+            .filter(|item| item.status == "pendingApproval")
+            .map(|item| item.id.clone())
+            .collect();
+        if ids.is_empty() || self.is_busy() {
+            return;
+        }
+        let count = ids.len();
+        let backend = self.backend.clone();
+        let worker = backend.clone();
+        self.set_busy("approve-all", cx);
+        bridge::run_blocking(
+            cx,
+            &backend,
+            move || rename::approve_batch(worker, ids),
+            move |page, result, cx| {
+                let notice = match result {
+                    Ok(items) => (NoticeKind::Success, format!("已通过 {count} 个条目（{} 个成功）", items.len())),
+                    Err(error) => (NoticeKind::Error, format!("全部通过失败：{error}")),
+                };
+                page.clear_busy(Some(notice), cx);
+            },
+        );
+    }
+
+    fn toggle_detail(&mut self, cx: &mut Context<Self>) {
+        self.detail_collapsed = !self.detail_collapsed;
+        cx.notify();
+    }
     pub(crate) fn selected_item(&self) -> Option<&QueueItem> {
         let id = self.selected.as_deref()?;
         self.items.iter().find(|i| i.id == id)
@@ -387,14 +538,69 @@ impl QueuePage {
         let has_actionable = self.items.iter().any(|i| {
             matches!(i.status.as_str(), "queued" | "failed" | "cancelled" | "ignored")
         });
+        let has_pending = self.items.iter().any(|i| i.status == "pendingApproval");
+        let can_undo = self.items.iter().any(|i| i.status == "renamed");
+        let weak = cx.entity().downgrade();
+        let view_mode = self.view_mode;
+        let view_menu_move = weak.clone();
+        let view_menu_small = weak.clone();
+        let view_menu_details = weak.clone();
+                let view_dropdown = DropdownButton::new("queue-view")
+            .button(
+                Button::new("queue-view-button")
+                    .ghost()
+                    .small()
+                    .icon(view_mode.icon())
+                    .label("查看")
+                    .tooltip(format!("切换队列查看模式（当前：{}）", view_mode.label()))
+            )
+            .menu_accessibility_label("队列查看模式")
+            .dropdown_menu(move |menu, _, _| {
+                let move_weak = view_menu_move.clone();
+                let small_weak = view_menu_small.clone();
+                let details_weak = view_menu_details.clone();
+                menu.item(
+                    PopupMenuItem::new("大图标")
+                        .icon(IconName::GalleryVerticalEnd)
+                        .checked(view_mode == QueueViewMode::LargeIcons)
+                        .on_click(move |_, _, cx| {
+                            let _ = move_weak.update(cx, |this, cx| {
+                                this.view_mode = QueueViewMode::LargeIcons;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("小图标")
+                        .icon(IconName::LayoutDashboard)
+                        .checked(view_mode == QueueViewMode::SmallIcons)
+                        .on_click(move |_, _, cx| {
+                            let _ = small_weak.update(cx, |this, cx| {
+                                this.view_mode = QueueViewMode::SmallIcons;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("详细信息")
+                        .icon(IconName::FileText)
+                        .checked(view_mode == QueueViewMode::Details)
+                        .on_click(move |_, _, cx| {
+                            let _ = details_weak.update(cx, |this, cx| {
+                                this.view_mode = QueueViewMode::Details;
+                                cx.notify();
+                            });
+                        }),
+                )
+            });
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .px_6()
             .pt_5()
-            .pb_4()
+            .pb_3()
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -461,10 +667,9 @@ impl QueuePage {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                Toolbar::new("queue-toolbar")
+                    .content(div().w(px(220.)).child(Input::new(&self.search_input).w_full()))
+                    .child(view_dropdown)
                     .child(
                         Button::new("queue-start-all")
                             .primary()
@@ -487,7 +692,49 @@ impl QueuePage {
                             .loading(self.busy.as_deref() == Some("cancel-all"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx))),
                     )
-                    .child(div().flex_1())
+                    .content(div().flex_1())
+                    .child(
+                        Button::new("queue-undo-last")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Undo2)
+                            .label("撤销")
+                            .tooltip("撤销最近一次已完成的改名")
+                            .disabled(busy || !can_undo)
+                            .on_click(cx.listener(|this, _, _, cx| this.undo_last(cx))),
+                    )
+                    .child(
+                        Button::new("queue-approve-all")
+                            .primary()
+                            .small()
+                            .icon(IconName::Check)
+                            .label("全部通过")
+                            .tooltip("按 AI 建议通过全部待确认条目")
+                            .disabled(busy || !has_pending)
+                            .loading(self.busy.as_deref() == Some("approve-all"))
+                            .on_click(cx.listener(|this, _, _, cx| this.approve_all(cx))),
+                    )
+                    .child(
+                        Button::new("queue-back-top")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .label("回到顶部")
+                            .tooltip("滚动到队列顶部")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.queue_scroll.scroll_to_item(0);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("queue-toggle-detail")
+                            .ghost()
+                            .small()
+                            .icon(if self.detail_collapsed { IconName::PanelRightOpen } else { IconName::PanelRightClose })
+                            .tooltip(if self.detail_collapsed { "展开右侧详情" } else { "折叠右侧详情" })
+                            .disabled(total == 0)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_detail(cx))),
+                    )
                     .child(
                         Button::new("queue-clear")
                             .ghost()
@@ -501,7 +748,6 @@ impl QueuePage {
             )
             .into_any_element()
     }
-
     fn render_row(&self, _index: usize, item: &QueueItem, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected = self.selected.as_deref() == Some(item.id.as_str());
@@ -510,56 +756,104 @@ impl QueuePage {
         let status = item.status.as_str();
         let running = status == "running";
         let progress = item.progress.min(100);
+        let mode = self.view_mode;
+        let (thumb_w, thumb_h) = mode.thumbnail_size();
+        let thumbnail = if let Some(source) = &item.thumbnail {
+            img(source.clone())
+                .object_fit(ObjectFit::Cover)
+                .w(px(thumb_w))
+                .h(px(thumb_h))
+                .rounded(px(6.))
+                .into_any_element()
+        } else {
+            div()
+                .w(px(thumb_w))
+                .h(px(thumb_h))
+                .flex_none()
+                .rounded(px(6.))
+                .bg(theme.muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child(IconName::Frame)
+                .into_any_element()
+        };
 
-        let mut row = div()
-            .id((ElementId::from("queue-row"), id.clone()))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(if selected { theme.primary } else { theme.border })
-            .bg(if selected { theme.list_active } else { theme.background })
-            .hover(|s| s.bg(if selected { theme.list_active } else { theme.list_hover }))
-            .cursor_pointer()
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |this, _, window, cx| this.select(id.clone(), window, cx)
-            }))
-            .child(
+        let mut info = div().flex_1().min_w_0().flex().flex_col().gap_1();
+        info = info.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(theme.foreground)
+                        .child(item.file_name.clone()),
+                )
+                .child(status_tag(status)),
+        );
+        if let Some(suggestion) = &item.suggestion {
+            let ai_name = if suggestion.proposed_name.trim().is_empty() {
+                suggestion.title.clone()
+            } else {
+                suggestion.proposed_name.clone()
+            };
+            info = info.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .min_w_0()
+                    .child(Tag::secondary().xsmall().child("AI 建议"))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .font_medium()
-                            .text_color(theme.foreground)
-                            .child(item.file_name.clone()),
-                    )
-                    .child(status_tag(status)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format::format_bytes(item.size_bytes))
-                    .child(format::format_duration(item.duration))
-                    .when(item.preview, |d| d.child("预览"))
-                    .when(running, |d| d.child(format::stage_label(&item.stage))),
+                            .text_color(theme.primary)
+                            .child(ai_name),
+                    ),
             );
+            if mode == QueueViewMode::Details && !suggestion.plot.trim().is_empty() {
+                info = info.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .line_clamp(2)
+                        .child(suggestion.plot.clone()),
+                );
+            }
+            if mode == QueueViewMode::Details && !suggestion.tags.is_empty() {
+                let mut chips = div().flex().flex_wrap().gap_1();
+                for tag in suggestion.tags.iter().take(6) {
+                    chips = chips.child(Tag::secondary().xsmall().child(tag.clone()));
+                }
+                info = info.child(chips);
+            }
+        }
+        info = info.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format::format_bytes(item.size_bytes))
+                .child(format::format_duration(item.duration))
+                .when(item.preview, |d| d.child("预览"))
+                .when(running, |d| d.child(format::stage_label(&item.stage))),
+        );
 
         if running || (progress > 0 && progress < 100) {
-            row = row.child(
+            info = info.child(
                 div()
                     .flex()
                     .items_center()
@@ -580,9 +874,8 @@ impl QueuePage {
                     ),
             );
         }
-
         if let Some(error) = &item.error {
-            row = row.child(
+            info = info.child(
                 div()
                     .flex()
                     .gap_1()
@@ -594,7 +887,6 @@ impl QueuePage {
         }
 
         let mut actions = div().flex().items_center().gap_1().flex_wrap();
-        // 行内操作按钮：稳定 id（queue-act-<动作> + 条目 id），样式由 primary 决定。
         let act = |id_key: &'static str,
                    key: &'static str,
                    label: &'static str,
@@ -642,30 +934,78 @@ impl QueuePage {
                     .on_click(cx.listener(move |this, _, _, cx| this.item_action("remove", id.clone(), cx))),
             );
         }
-        row.child(actions).into_any_element()
+        info = info.child(actions);
+
+        div()
+            .id((ElementId::from("queue-row"), id.clone()))
+            .flex()
+            .items_start()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(if selected { theme.primary } else { theme.border })
+            .bg(if selected { theme.list_active } else { theme.background })
+            .hover(|s| s.bg(if selected { theme.list_active } else { theme.list_hover }))
+            .cursor_pointer()
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| this.select(id.clone(), window, cx)
+            }))
+            .child(thumbnail)
+            .child(info)
+            .into_any_element()
     }
 }
 
 impl Render for QueuePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let notice = self.render_notice(cx);
-        let empty = self.items.is_empty();
 
-        // 先收集所有行（只读借用 self），再构建工具栏与详情（需要 &mut self / &mut Context）。
+
+        let notice = self.render_notice(cx);
+        let all_empty = self.items.is_empty();
+        let visible = self.visible_items();
+        let empty = visible.is_empty();
+
         let rows: Vec<AnyElement> = if empty {
             Vec::new()
         } else {
-            let mut rows = Vec::with_capacity(self.items.len());
-            for (i, item) in self.items.iter().enumerate() {
-                rows.push(self.render_row(i, item, cx));
-            }
-            rows
+            visible.iter().map(|item| self.render_row(0, item, cx)).collect()
         };
         let toolbar = self.render_toolbar(cx);
-        let detail = if empty { None } else { Some(self.render_detail(window, cx)) };
+        let detail = if all_empty || self.detail_collapsed { None } else { Some(self.render_detail(window, cx)) };
 
         let mut body = div().flex_1().min_h_0().flex();
         if empty {
+            let (icon, title, description) = if all_empty {
+                (IconName::Inbox, "队列还是空的", "添加视频文件或文件夹，AI 会根据关键帧给出命名建议")
+            } else {
+                (IconName::Search, "没有匹配条目", "换个关键词试试，或清空搜索查看全部条目")
+            };
+            let mut content = EmptyContent::new();
+            if all_empty {
+                content = content.child(
+                    Button::new("queue-empty-add")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label("添加文件")
+                        .disabled(self.is_busy())
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                );
+            } else {
+                content = content.child(
+                    Button::new("queue-clear-search")
+                        .outline()
+                        .icon(IconName::Search)
+                        .label("清空搜索")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.search.clear();
+                            this.search_input.update(cx, |state, cx| state.set_value("", window, cx));
+                            cx.notify();
+                        })),
+                );
+            }
             body = body.child(
                 Empty::new()
                     .child(
@@ -673,23 +1013,12 @@ impl Render for QueuePage {
                             .media(
                                 EmptyMedia::new()
                                     .with_variant(EmptyMediaVariant::Icon)
-                                    .child(IconName::Inbox),
+                                    .child(icon),
                             )
-                            .title(EmptyTitle::new().child("队列还是空的"))
-                            .description(EmptyDescription::new().child(
-                                "添加视频文件或文件夹，AI 会根据关键帧给出命名建议",
-                            )),
+                            .title(EmptyTitle::new().child(title))
+                            .description(EmptyDescription::new().child(description)),
                     )
-                    .child(
-                        EmptyContent::new().child(
-                            Button::new("queue-empty-add")
-                                .primary()
-                                .icon(IconName::Plus)
-                                .label("添加文件")
-                                .disabled(self.is_busy())
-                                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                        ),
-                    ),
+                    .child(content),
             );
         } else {
             body = body
@@ -700,6 +1029,7 @@ impl Render for QueuePage {
                         .min_w(px(360.))
                         .h_full()
                         .overflow_y_scroll()
+                        .track_scroll(&self.queue_scroll)
                         .p_4()
                         .child(div().flex().flex_col().gap_2().children(rows)),
                 )

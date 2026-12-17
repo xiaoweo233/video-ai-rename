@@ -1,6 +1,6 @@
 [package]
 name = "video-ai-rename"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Video AI Rename - analyze video keyframes with an LLM, then rename and archive with NFO/SRT"
 license = "MIT"

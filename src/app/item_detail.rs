@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, IconName, Sizable as _, StyledExt as
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{NoticeKind, QueuePage};
+use super::{NoticeKind, QueuePage, DETAIL_WIDTH};
 use crate::app::bridge;
 use crate::app::format;
 use crate::core::pipeline;
@@ -27,7 +27,7 @@ impl QueuePage {
         }
         let Some(item) = self.selected_item().cloned() else {
             return div()
-                .w(px(340.))
+                .w(px(DETAIL_WIDTH))
                 .flex_none()
                 .h_full()
                 .border_l_1()
@@ -191,58 +191,11 @@ impl QueuePage {
             }
         }
 
-        // AI 建议
+        // 标题与操作（AI 建议正文已移到队列条目上，这里只保留可编辑标题与操作）
         if let Some(suggestion) = &item.suggestion {
-            let proposed = suggestion.proposed_name.clone();
-            let plot = suggestion.plot.clone();
-            let tags = suggestion.tags.clone();
-            let mut suggestion_block = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pt_3()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child("AI 建议"))
-                .child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(theme.muted)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_sm()
-                        .font_medium()
-                        .text_color(theme.foreground)
-                        .child(proposed),
-                );
-            if !plot.is_empty() {
-                suggestion_block = suggestion_block.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child("简介"))
-                        .child(div().text_sm().text_color(theme.foreground).whitespace_normal().child(plot)),
-                );
-            }
-            if !tags.is_empty() {
-                let mut chips = div().flex().flex_wrap().gap_1();
-                for tag in tags.iter().take(30) {
-                    chips = chips.child(Tag::secondary().xsmall().child(tag.clone()));
-                }
-                suggestion_block = suggestion_block.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child("标签"))
-                        .child(chips),
-                );
-            }
-            // 标题编辑
+            let mut content = div().flex().flex_col().gap_2();
             if let Some(input) = &self.title_input {
-                suggestion_block = suggestion_block.child(
+                content = content.child(
                     div()
                         .flex()
                         .flex_col()
@@ -315,9 +268,8 @@ impl QueuePage {
                         move |this, _, _, cx| this.save_title(id.clone(), cx)
                     })),
             );
-            suggestion_block = suggestion_block.child(buttons);
-            panel = panel.child(suggestion_block);
-        } else if status == "pendingApproval" {
+            content = content.child(buttons);
+            panel = panel.child(GroupBox::new().outline().title("标题与操作").child(content));        } else if status == "pendingApproval" {
             panel = panel.child(
                 div()
                     .text_sm()

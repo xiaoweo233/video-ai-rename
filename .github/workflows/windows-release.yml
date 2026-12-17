@@ -84,19 +84,11 @@ jobs:
         with:
           name: Video AI Rename ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
           files: |
             video-ai-rename-windows-x64.zip
-          body: |
-            ## 视频 AI 改名器 ${{ github.ref_name }}（Windows x64 便携版）
-
-            解压 `video-ai-rename-windows-x64.zip` 后运行 `video-ai-rename.exe`。
-            需要 Windows 10/11 x64，并自备 ffmpeg / ffprobe（可放在 PATH 或在设置页指定路径）与 OpenAI 兼容的视觉模型 API。
-
-            设置与转写模型保存在程序同目录的 `vair-app/` 文件夹内。
-
-            构建环境：GitHub Actions `windows-latest`，Rust stable（MSVC），`cargo build --release --locked`。
+          body_path: RELEASE_NOTES.md
 
       - name: Job summary
         if: always()
