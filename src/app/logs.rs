@@ -3,6 +3,9 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -30,13 +33,96 @@ pub struct LogsPage {
     busy: Option<&'static str>,
     /// 一旦有旧记录被 `MAX_ENTRIES` 截掉就保持为真，直到清空或重新载入。
     dropped: bool,
+    /// 固定行高日志表格，负责虚拟滚动。
+    table: Entity<TableState<LogTableDelegate>>,
 }
 
+/// 日志表格的数据源：只读快照，刷新时整体替换。
+pub struct LogTableDelegate {
+    entries: Vec<LogEntry>,
+}
+
+impl TableDelegate for LogTableDelegate {
+    fn columns_count(&self, _: &App) -> usize { 4 }
+
+    fn rows_count(&self, _: &App) -> usize { self.entries.len() }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        match col_ix {
+            0 => Column::new("time", "时间"),
+            1 => Column::new("level", "级别"),
+            2 => Column::new("item", "条目"),
+            _ => Column::new("message", "消息"),
+        }
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let index = self.entries.len().saturating_sub(1).saturating_sub(row_ix);
+        let Some(entry) = self.entries.get(index) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        match col_ix {
+            0 => div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .font_family(theme.mono_font_family.clone())
+                .child(format::short_time(&entry.timestamp))
+                .into_any_element(),
+            1 => {
+                let level = entry.level.to_ascii_uppercase();
+                let tag = match level.as_str() {
+                    "ERROR" | "ERR" => Tag::danger(),
+                    "WARN" | "WARNING" => Tag::warning(),
+                    "INFO" => Tag::info(),
+                    _ => Tag::secondary(),
+                };
+                div().child(tag.xsmall().child(level)).into_any_element()
+            }
+            2 => {
+                let short_id = entry.item_id.as_deref().map(|id| {
+                    let mut value: String = id.chars().take(ID_CHARS).collect();
+                    if id.chars().count() > ID_CHARS {
+                        value.push('…');
+                    }
+                    value
+                });
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .font_family(theme.mono_font_family.clone())
+                    .truncate()
+                    .child(short_id.unwrap_or_else(|| "—".to_string()))
+                    .into_any_element()
+            }
+            _ => div()
+                .text_sm()
+                .text_color(theme.foreground)
+                .child(entry.message.clone())
+                .into_any_element(),
+        }
+    }
+}
 impl LogsPage {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>, backend: Shared) -> Self {
+    fn sync_table(&mut self, cx: &mut Context<Self>) {
+        let entries = self.entries.clone();
+        self.table.update(cx, |state, cx| {
+            state.delegate_mut().entries = entries;
+            state.refresh(cx);
+        });
+    }
+
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, backend: Shared) -> Self {
         let mut entries = state::get_logs(&backend);
         let dropped = Self::trim(&mut entries);
-        Self { backend, entries, notice: None, busy: None, dropped }
+        let table = cx.new(|cx| TableState::new(LogTableDelegate { entries: entries.clone() }, window, cx));
+        Self { backend, entries, notice: None, busy: None, dropped, table }
     }
 
     /// 只保留最新的 `MAX_ENTRIES` 条；返回是否发生了裁剪。
@@ -54,6 +140,7 @@ impl LogsPage {
         if let AppEvent::LogEntry(entry) = event {
             self.entries.push(entry.clone());
             self.dropped |= Self::trim(&mut self.entries);
+            self.sync_table(cx);
             cx.notify();
         }
     }
@@ -65,6 +152,7 @@ impl LogsPage {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.entries = state::get_logs(&self.backend);
         self.dropped = Self::trim(&mut self.entries);
+        self.sync_table(cx);
         cx.notify();
     }
 
@@ -116,6 +204,7 @@ impl LogsPage {
                     let _ = entity.update(cx, |page: &mut LogsPage, cx| {
                         page.entries.clear();
                         page.dropped = false;
+                        page.sync_table(cx);
                         page.notice = Some((NoticeKind::Success, "日志已清空".to_string()));
                         cx.notify();
                     });
@@ -136,77 +225,6 @@ impl LogsPage {
         };
         Some(alert.on_close(cx.listener(|this, _, _, cx| { this.notice = None; cx.notify(); })).into_any_element())
     }
-
-    fn render_row(&self, index: usize, entry: &LogEntry, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let level = entry.level.to_ascii_uppercase();
-        let level_color = format::level_color(&entry.level, cx.theme());
-        let hover_bg = theme.list_hover;
-        let short_id = entry.item_id.as_deref().map(|id| {
-            let mut s: String = id.chars().take(ID_CHARS).collect();
-            if id.chars().count() > ID_CHARS { s.push('…'); }
-            s
-        });
-        div()
-            .id(("log-row", index))
-            .flex()
-            .items_start()
-            .gap_3()
-            .px_4()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .when(index % 2 == 1, |d| d.bg(theme.list_even))
-            .hover(move |style| style.bg(hover_bg))
-            .child(
-                div()
-                    .w(px(64.))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .font_family(theme.mono_font_family.clone())
-                    .child(format::short_time(&entry.timestamp)),
-            )
-            .child(
-                div()
-                    .w(px(56.))
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(level_color)
-                            .bg(level_color.opacity(0.12))
-                            .border_1()
-                            .border_color(level_color.opacity(0.35))
-                            .child(level),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(88.))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .font_family(theme.mono_font_family.clone())
-                    .truncate()
-                    .child(short_id.unwrap_or_else(|| "—".to_string())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .text_color(theme.foreground)
-                    .whitespace_normal()
-                    .child(entry.message.clone()),
-            )
-    }
 }
 
 impl Render for LogsPage {
@@ -216,15 +234,12 @@ impl Render for LogsPage {
         let busy = self.busy.is_some();
         let busy_export = self.busy == Some("export");
         let notice = self.render_notice(cx);
-        let rows: Vec<AnyElement> = self
-            .entries
-            .iter()
-            .rev()
-            .enumerate()
-            .map(|(i, entry)| self.render_row(i, entry, cx).into_any_element())
-            .collect();
-        let has_rows = !rows.is_empty();
         let dropped = self.dropped;
+        let subtitle = if dropped {
+            format!("运行记录实时更新 · 仅显示最近 {MAX_ENTRIES} 条")
+        } else {
+            "运行记录实时更新；可导出为文本文件便于排查问题。".to_string()
+        };
         let header = div()
             .flex_none()
             .flex()
@@ -246,24 +261,14 @@ impl Render for LogsPage {
                             .flex_col()
                             .gap_1()
                             .child(div().text_xl().font_semibold().child("日志"))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("运行记录实时更新；可导出为文本文件便于排查问题。"),
-                            ),
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(subtitle)),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{count} 条")),
-                            )
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(format!("{count} 条")))
                             .child(
                                 Button::new("logs-refresh")
                                     .outline()
@@ -299,46 +304,16 @@ impl Render for LogsPage {
             )
             .when_some(notice, |d, notice| d.child(notice));
 
-        let body = if has_rows {
+        let body = if count > 0 {
             div()
                 .flex_1()
                 .min_h_0()
-                .flex()
-                .flex_col()
+                .p_4()
                 .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .py_2()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .bg(theme.muted)
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(div().w(px(64.)).flex_none().child("时间"))
-                        .child(div().w(px(56.)).flex_none().flex().justify_center().child("级别"))
-                        .child(div().w(px(88.)).flex_none().child("条目"))
-                        .child(div().flex_1().min_w_0().child("消息"))
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(if dropped {
-                                    format!("最新在上 · 仅显示最近 {MAX_ENTRIES} 条")
-                                } else {
-                                    "最新在上".to_string()
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("logs-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(rows),
+                    DataTable::new(&self.table)
+                        .stripe(true)
+                        .bordered(false)
+                        .accessibility_label("运行日志"),
                 )
                 .into_any_element()
         } else {
@@ -348,31 +323,18 @@ impl Render for LogsPage {
                 .items_center()
                 .justify_center()
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .p_8()
-                        .text_center()
-                        .child(
-                            div()
-                                .size(px(48.))
-                                .rounded_full()
-                                .bg(theme.muted)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(theme.muted_foreground)
-                                .child(IconName::FileText),
-                        )
-                        .child(div().text_lg().font_medium().child("暂无日志"))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child("导入素材、开始分析或保存设置后，运行记录会出现在这里。"),
-                        ),
+                    Empty::new().child(
+                        EmptyHeader::new()
+                            .media(
+                                EmptyMedia::new()
+                                    .with_variant(EmptyMediaVariant::Icon)
+                                    .child(IconName::FileText),
+                            )
+                            .title(EmptyTitle::new().child("暂无日志"))
+                            .description(EmptyDescription::new().child(
+                                "导入素材、开始分析或保存设置后，运行记录会出现在这里。",
+                            )),
+                    ),
                 )
                 .into_any_element()
         };

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _};
@@ -22,6 +24,19 @@ use crate::core::types::QueueItem;
 
 #[path = "item_detail.rs"]
 mod item_detail;
+
+fn status_tag(status: &str) -> Tag {
+    let tag = match status {
+        "renamed" => Tag::success(),
+        "failed" => Tag::danger(),
+        "running" => Tag::info(),
+        "pendingApproval" => Tag::warning(),
+        "cancelled" | "ignored" => Tag::secondary(),
+        "queued" => Tag::info(),
+        _ => Tag::secondary(),
+    };
+    tag.xsmall().rounded_full().child(format::status_icon(status)).child(format::status_label(status))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
@@ -493,7 +508,6 @@ impl QueuePage {
         let busy = self.is_busy();
         let id = item.id.clone();
         let status = item.status.as_str();
-        let status_color = format::status_color(status, &theme);
         let running = status == "running";
         let progress = item.progress.min(100);
 
@@ -529,23 +543,7 @@ impl QueuePage {
                             .text_color(theme.foreground)
                             .child(item.file_name.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(status_color)
-                            .border_1()
-                            .border_color(status_color)
-                            .child(format::status_icon(status))
-                            .child(format::status_label(status)),
-                    ),
+                    .child(status_tag(status)),
             )
             .child(
                 div()
@@ -650,7 +648,6 @@ impl QueuePage {
 
 impl Render for QueuePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let notice = self.render_notice(cx);
         let empty = self.items.is_empty();
 
@@ -670,45 +667,28 @@ impl Render for QueuePage {
         let mut body = div().flex_1().min_h_0().flex();
         if empty {
             body = body.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                Empty::new()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_3()
-                            .max_w(px(420.))
-                            .p_8()
-                            .text_center()
-                            .child(
-                                div()
-                                    .size(px(56.))
-                                    .rounded_full()
-                                    .bg(theme.muted)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
+                        EmptyHeader::new()
+                            .media(
+                                EmptyMedia::new()
+                                    .with_variant(EmptyMediaVariant::Icon)
                                     .child(IconName::Inbox),
                             )
-                            .child(div().text_lg().font_semibold().child("队列还是空的"))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("添加视频文件或文件夹，AI 会根据关键帧给出命名建议"),
-                            )
-                            .child(
-                                Button::new("queue-empty-add")
-                                    .primary()
-                                    .icon(IconName::Plus)
-                                    .label("添加文件")
-                                    .disabled(self.is_busy())
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                            ),
+                            .title(EmptyTitle::new().child("队列还是空的"))
+                            .description(EmptyDescription::new().child(
+                                "添加视频文件或文件夹，AI 会根据关键帧给出命名建议",
+                            )),
+                    )
+                    .child(
+                        EmptyContent::new().child(
+                            Button::new("queue-empty-add")
+                                .primary()
+                                .icon(IconName::Plus)
+                                .label("添加文件")
+                                .disabled(self.is_busy())
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                        ),
                     ),
             );
         } else {

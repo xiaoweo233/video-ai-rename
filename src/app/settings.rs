@@ -909,7 +909,7 @@ impl SettingsPage {
         }
         let model_select = self.selects.as_ref().map(|selects| selects.model.clone());
 
-        let mut card = self
+        let card = self
             .tab_card(&theme)
             .child(section_heading("接口与模型", "OpenAI 兼容接口：/chat/completions 用于分析，/models 用于测试连接与拉取模型列表。", &theme))
             .child(field("API 地址", Some("例如 http://127.0.0.1:3425/v1 或 https://api.example.com/v1"), Input::new(&base_url_input).w_full().into_any_element(), &theme))

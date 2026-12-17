@@ -3,6 +3,9 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
+use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,16 +16,6 @@ use crate::app::format;
 use crate::core::pipeline;
 use crate::core::rename;
 use crate::core::types::QueueItem;
-
-fn field(label: &str, value: impl Into<SharedString>, theme: &gpui_kit::component::theme::Theme) -> impl IntoElement {
-    let value: SharedString = value.into();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(div().text_xs().text_color(theme.muted_foreground).child(label.to_string()))
-        .child(div().text_sm().child(value))
-}
 
 impl QueuePage {
     /// 详情栏（右侧）：无选中时给出引导文案。
@@ -65,7 +58,6 @@ impl QueuePage {
 
         let id = item.id.clone();
         let status = item.status.as_str();
-        let status_color = format::status_color(status, &theme);
         let busy = self.is_busy();
         let can_start = matches!(status, "queued" | "failed" | "cancelled" | "ignored");
         let can_approve = status == "pendingApproval";
@@ -103,20 +95,19 @@ impl QueuePage {
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded_full()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(status_color)
-                                    .border_1()
-                                    .border_color(status_color)
-                                    .child(format::status_icon(status))
-                                    .child(format::status_label(status)),
+                                match status {
+                                    "renamed" => Tag::success(),
+                                    "failed" => Tag::danger(),
+                                    "running" => Tag::info(),
+                                    "pendingApproval" => Tag::warning(),
+                                    "cancelled" | "ignored" => Tag::secondary(),
+                                    "queued" => Tag::info(),
+                                    _ => Tag::secondary(),
+                                }
+                                .xsmall()
+                                .rounded_full()
+                                .child(format::status_icon(status))
+                                .child(format::status_label(status)),
                             )
                             .when(status == "running" || status == "pendingApproval", |d| {
                                 d.child(
@@ -140,29 +131,21 @@ impl QueuePage {
                     }),
             )
             // 基础信息
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(field("文件路径", item.path.clone(), &theme))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_4()
-                            .child(field("大小", format::format_bytes(item.size_bytes), &theme))
-                            .child(field("时长", format::format_duration(item.duration), &theme)),
-                    )
-                    .child(field(
-                        "创建时间",
+            .child({
+                let mut info = DescriptionList::vertical()
+                    .bordered(true)
+                    .columns(1)
+                    .child(DescriptionItem::new("文件路径").value(item.path.clone()))
+                    .child(DescriptionItem::new("大小").value(format::format_bytes(item.size_bytes)))
+                    .child(DescriptionItem::new("时长").value(format::format_duration(item.duration)))
+                    .child(DescriptionItem::new("创建时间").value(
                         if item.creation_time.trim().is_empty() { "—".to_string() } else { item.creation_time.clone() },
-                        &theme,
-                    ))
-                    .when_some(item.output_path.clone(), |d, output| {
-                        d.child(field("输出路径", output, &theme))
-                    }),
-            );
-
+                    ));
+                if let Some(output) = item.output_path.clone() {
+                    info = info.child(DescriptionItem::new("输出路径").value(output));
+                }
+                GroupBox::new().outline().title("基础信息").child(info)
+            });
         // 媒体信息（先构建，排在 AI 建议之后显示）
         let mut media_block: Option<AnyElement> = None;
         if let Some(media) = &item.media {
@@ -192,19 +175,16 @@ impl QueuePage {
                 rows.push(("像素格式", media.pix_fmt.clone()));
             }
             if !rows.is_empty() {
-                let mut grid = div().flex().flex_col().gap_2();
+                let mut grid = DescriptionList::vertical()
+                    .bordered(true)
+                    .columns(1);
                 for (label, value) in rows {
-                    grid = grid.child(field(label, value, &theme));
+                    grid = grid.child(DescriptionItem::new(label).value(value));
                 }
                 media_block = Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child("媒体信息"))
+                    GroupBox::new()
+                        .outline()
+                        .title("媒体信息")
                         .child(grid)
                         .into_any_element(),
                 );
@@ -249,16 +229,7 @@ impl QueuePage {
             if !tags.is_empty() {
                 let mut chips = div().flex().flex_wrap().gap_1();
                 for tag in tags.iter().take(30) {
-                    chips = chips.child(
-                        div()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded_md()
-                            .bg(theme.accent)
-                            .text_xs()
-                            .text_color(theme.accent_foreground)
-                            .child(tag.clone()),
-                    );
+                    chips = chips.child(Tag::secondary().xsmall().child(tag.clone()));
                 }
                 suggestion_block = suggestion_block.child(
                     div()
