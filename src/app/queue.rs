@@ -41,6 +41,27 @@ fn status_tag(status: &str) -> Tag {
     tag.xsmall().rounded_full().child(format::status_icon(status)).child(format::status_label(status))
 }
 
+fn thumbnail_image(source: &str, width: f32, height: f32) -> AnyElement {
+    if let Some(encoded) = source.strip_prefix("data:image/jpeg;base64,") {
+        use base64::Engine as _;
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) {
+            let image = Image::from_bytes(ImageFormat::Jpeg, bytes);
+            return img(std::sync::Arc::new(image))
+                .object_fit(ObjectFit::Cover)
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(6.))
+                .into_any_element();
+        }
+    }
+    img(source.to_string())
+        .object_fit(ObjectFit::Cover)
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(6.))
+        .into_any_element()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
     Success,
@@ -207,17 +228,14 @@ impl QueuePage {
         for id in &ids {
             self.thumb_pending.insert(id.clone());
         }
-        let backend = self.backend.clone();
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            for id in ids {
-                let _ = rename::get_thumbnail(backend.clone(), id.clone()).await;
-                let _ = this.update(cx, |page, cx| {
-                    page.thumb_pending.remove(&id);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        for id in ids {
+            let backend = self.backend.clone();
+            let future = rename::get_thumbnail(backend.clone(), id.clone());
+            bridge::run_async(cx, &backend, future, move |page, _result, cx| {
+                page.thumb_pending.remove(&id);
+                cx.notify();
+            });
+        }
     }
 
     fn undo_last(&mut self, cx: &mut Context<Self>) {
@@ -759,12 +777,7 @@ impl QueuePage {
         let mode = self.view_mode;
         let (thumb_w, thumb_h) = mode.thumbnail_size();
         let thumbnail = if let Some(source) = &item.thumbnail {
-            img(source.clone())
-                .object_fit(ObjectFit::Cover)
-                .w(px(thumb_w))
-                .h(px(thumb_h))
-                .rounded(px(6.))
-                .into_any_element()
+            thumbnail_image(source, thumb_w, thumb_h)
         } else {
             div()
                 .w(px(thumb_w))
