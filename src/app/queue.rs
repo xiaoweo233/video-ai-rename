@@ -188,27 +188,24 @@ impl QueuePage {
             return;
         }
         let paths: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let count = paths.len();
         let recursive = self.recursive;
         let backend = self.backend.clone();
         let worker = backend.clone();
         self.set_busy("add", cx);
-        bridge::run_blocking(cx, &backend, move || queue::add_paths(worker, paths, recursive), move |page, result, cx| {
-            let notice = match result {
-                Ok(outcome) => {
-                    let skipped = outcome.skipped.len();
-                    let added = outcome.added.len();
-                    let mut msg = format!("已添加 {added} 个视频");
-                    if skipped > 0 {
-                        msg.push_str(&format!("，跳过 {skipped} 个已处理文件"));
-                    }
-                    let _ = count;
-                    (NoticeKind::Success, msg)
-                }
-                Err(error) => (NoticeKind::Error, format!("添加失败：{error}")),
-            };
-            page.clear_busy(Some(notice), cx);
-        });
+        bridge::run_blocking(
+            cx,
+            &backend,
+            move || {
+                let result = queue::add_paths(worker.clone(), paths, recursive);
+                // 导入结果由事件泵统一弹窗口通知；页面只负责刷新队列与忙碌状态。
+                let _ = worker.emit(AppEvent::ImportFinished(result.clone()));
+                result
+            },
+            move |page, _result, cx| {
+                // 成功与失败都只由事件泵弹窗口通知，避免与内联 Alert 重复。
+                page.clear_busy(None, cx);
+            },
+        );
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {

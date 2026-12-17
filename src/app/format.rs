@@ -1,5 +1,7 @@
 //! Pure formatting helpers shared by the queue, settings and log pages.
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::component::Theme;
 use gpui_kit::Hsla;
 
@@ -70,6 +72,67 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// 下载网速文本，例如 `1.5 MB/s`；没有有效样本时显示 `—`。
+pub fn format_speed(bytes_per_sec: f64) -> String {
+    if !bytes_per_sec.is_finite() || bytes_per_sec < 0.0 {
+        return "—".to_string();
+    }
+    format!("{}/s", format_bytes(bytes_per_sec as u64))
+}
+
+/// 从累计已下载字节采样网速：至少间隔 250ms 才更新一次，避免抖动；
+/// 字节数回退（换源/重试）时清空旧速度重新采样。
+#[derive(Clone, Debug, Default)]
+pub struct SpeedSampler {
+    last: Option<(Instant, u64)>,
+    speed: Option<f64>,
+}
+
+impl SpeedSampler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn observe(&mut self, downloaded: u64) {
+        self.observe_at(downloaded, Instant::now());
+    }
+
+    pub fn observe_at(&mut self, downloaded: u64, now: Instant) {
+        match self.last {
+            None => self.last = Some((now, downloaded)),
+            Some((then, was)) => {
+                if downloaded < was {
+                    // 重新开始下载（换源或重试）：丢弃旧样本。
+                    self.last = Some((now, downloaded));
+                    self.speed = None;
+                } else {
+                    let elapsed = now.saturating_duration_since(then).as_secs_f64();
+                    if elapsed >= 0.25 {
+                        self.speed = Some((downloaded - was) as f64 / elapsed);
+                        self.last = Some((now, downloaded));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn speed_bps(&self) -> Option<f64> {
+        self.speed
+    }
+
+    /// 超过 2 秒没有新的字节进度时，网速视为未知；返回是否发生了变化。
+    pub fn expire(&mut self, now: Instant) -> bool {
+        let stale = self
+            .last
+            .is_some_and(|(then, _)| now.saturating_duration_since(then) >= Duration::from_secs(2));
+        if stale && self.speed.take().is_some() {
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -161,6 +224,41 @@ mod tests {
         assert_eq!(format_bytes(1024), "1.0 KB");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024 * 1024), "5.0 GB");
+    }
+
+    #[test]
+    fn speeds() {
+        assert_eq!(format_speed(0.0), "0 B/s");
+        assert_eq!(format_speed(1536.0), "1.5 KB/s");
+        assert_eq!(format_speed(2.5 * 1024.0 * 1024.0), "2.5 MB/s");
+        assert_eq!(format_speed(f64::NAN), "—");
+        assert_eq!(format_speed(-1.0), "—");
+    }
+
+    #[test]
+    fn speed_sampler_needs_interval_and_resets_on_rollback() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut s = SpeedSampler::new();
+        s.observe_at(0, t0);
+        assert_eq!(s.speed_bps(), None);
+        // 间隔太短，不更新速度。
+        s.observe_at(100, t0 + Duration::from_millis(100));
+        assert_eq!(s.speed_bps(), None);
+        s.observe_at(1000, t0 + Duration::from_secs(1));
+        // 以上一次被采纳的样本（0 字节 @ t0）为基准：1000 字节 / 1 秒。
+        let speed = s.speed_bps().unwrap();
+        assert!((speed - 1000.0).abs() < 1e-6, "{speed}");
+        // 字节数回退（重试/换源）清空速度并重新起算。
+        s.observe_at(100, t0 + Duration::from_secs(2));
+        assert_eq!(s.speed_bps(), None);
+        s.observe_at(1100, t0 + Duration::from_secs(3));
+        let speed = s.speed_bps().unwrap();
+        assert!((speed - 1000.0).abs() < 1e-6, "{speed}");
+        // 2 秒没有新进度后网速过期。
+        assert!(!s.expire(t0 + Duration::from_millis(4500)));
+        assert!(s.expire(t0 + Duration::from_secs(6)));
+        assert_eq!(s.speed_bps(), None);
     }
 
     #[test]

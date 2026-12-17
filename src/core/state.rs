@@ -13,6 +13,12 @@ pub enum AppEvent {
     QueueUpdated(QueueItem),
     LogEntry(LogEntry),
     ModelProgress(ModelProgress),
+    /// 一次导入任务结束（成功含新增与拦截条目，失败含原因）。
+    ImportFinished(Result<ImportOutcome, String>),
+    /// 单个条目一次运行到达最终状态（待审批/已改名/失败/已取消）。
+    ItemFinished(QueueItem),
+    /// 一次依赖或模型下载结束；`error` 为 None 表示成功。
+    DownloadFinished { key: String, error: Option<String> },
 }
 
 #[derive(Clone)]

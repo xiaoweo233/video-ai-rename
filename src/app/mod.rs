@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod dialogs;
 pub mod format;
 pub mod logs;
+pub mod notify;
 pub mod queue;
 pub mod settings;
 
@@ -20,6 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::core::dependencies::{app_dir, check_dependencies};
+use crate::core::config;
 use crate::core::state::{AppEvent, Backend, Shared};
 use crate::core::types::Settings;
 
@@ -274,7 +276,7 @@ pub fn run() {
             });
 
             cx.spawn(async move |cx: &mut AsyncApp| {
-                let Ok((_handle, view)) = opened.await else { return; };
+                let Ok((handle, view)) = opened.await else { return; };
                 while let Some(event) = rx.recv().await {
                     let _ = view.update(cx, |app, cx| {
                         match &event {
@@ -290,6 +292,24 @@ pub fn run() {
                             }
                             AppEvent::ModelProgress(_) => {
                                 app.settings.update(cx, |page, cx| page.on_event(&event, cx));
+                            }
+                            AppEvent::DownloadFinished { .. } => {
+                                app.settings.update(cx, |page, cx| page.on_event(&event, cx));
+                            }
+                            AppEvent::ImportFinished(_) | AppEvent::ItemFinished(_) => {}
+                        }
+                        // 结果类事件统一用窗口通知（gpui-kit Notification）提示；
+                        // 开关来自已保存设置，关闭时事件仍照常更新页面。
+                        if let Some(spec) = notify::spec_for_event(&event) {
+                            let settings = config::get_settings(&app.backend);
+                            if settings.notifications_enabled {
+                                let spec_for_window = spec.clone();
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    notify::show(window, cx, spec_for_window);
+                                });
+                                if settings.sound_enabled {
+                                    notify::play_sound(spec.kind);
+                                }
                             }
                         }
                         cx.notify();
@@ -339,6 +359,35 @@ mod tests {
         };
         assert!(err.contains("无法解析"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_config_without_notification_fields_defaults_to_enabled() {
+        let dir = temp_dir("old-notify");
+        let path = dir.join("settings.json");
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.remove("notificationsEnabled");
+        obj.remove("soundEnabled");
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert!(loaded.notifications_enabled, "旧配置缺字段应默认开启通知");
+        assert!(loaded.sound_enabled, "旧配置缺字段应默认开启提示音");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notification_switches_round_trip_through_config() {
+        let dir = temp_dir("notify-roundtrip");
+        let path = dir.join("settings.json");
+        let mut settings = Settings::default();
+        settings.notifications_enabled = false;
+        settings.sound_enabled = false;
+        std::fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let loaded = load_settings(&path).unwrap();
+        assert!(!loaded.notifications_enabled);
+        assert!(!loaded.sound_enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

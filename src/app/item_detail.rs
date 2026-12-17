@@ -159,7 +159,8 @@ impl QueuePage {
                     }),
             );
 
-        // 媒体信息
+        // 媒体信息（先构建，排在 AI 建议之后显示）
+        let mut media_block: Option<AnyElement> = None;
         if let Some(media) = &item.media {
             let mut rows: Vec<(&str, String)> = Vec::new();
             if media.width > 0 || media.height > 0 {
@@ -191,7 +192,7 @@ impl QueuePage {
                 for (label, value) in rows {
                     grid = grid.child(field(label, value, &theme));
                 }
-                panel = panel.child(
+                media_block = Some(
                     div()
                         .flex()
                         .flex_col()
@@ -200,7 +201,8 @@ impl QueuePage {
                         .border_t_1()
                         .border_color(theme.border)
                         .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child("媒体信息"))
-                        .child(grid),
+                        .child(grid)
+                        .into_any_element(),
                 );
             }
         }
@@ -347,6 +349,10 @@ impl QueuePage {
                     .text_color(theme.muted_foreground)
                     .child("该条目等待确认，但尚未生成命名建议。"),
             );
+        }
+
+        if let Some(media_block) = media_block {
+            panel = panel.child(media_block);
         }
 
         panel.into_any_element()

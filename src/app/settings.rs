@@ -4,6 +4,7 @@
 mod settings_form;
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::alert::Alert;
@@ -18,6 +19,7 @@ use gpui_kit::*;
 use crate::app::bridge;
 use crate::app::dialogs;
 use crate::app::format;
+use crate::app::notify::{self, NotifyKind, NotifySpec};
 use crate::core::ai;
 use crate::core::config;
 use crate::core::dependencies;
@@ -34,15 +36,17 @@ enum SettingsTab {
     Naming,
     Transcribe,
     Dependencies,
+    Notify,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 5] = [
+    const ALL: [SettingsTab; 6] = [
         SettingsTab::Ai,
         SettingsTab::Prompt,
         SettingsTab::Naming,
         SettingsTab::Transcribe,
         SettingsTab::Dependencies,
+        SettingsTab::Notify,
     ];
 
     fn label(self) -> &'static str {
@@ -52,6 +56,7 @@ impl SettingsTab {
             Self::Naming => "命名与输出",
             Self::Transcribe => "语音转写",
             Self::Dependencies => "依赖与模型",
+            Self::Notify => "通知",
         }
     }
 }
@@ -71,8 +76,17 @@ pub struct SettingsPage {
     busy: Option<String>,
     dep: Option<Dependencies>,
     statuses: HashMap<String, ModelStatus>,
-    progress: HashMap<String, (u64, Option<u64>, String)>,
+    progress: HashMap<String, DownloadProgress>,
     models: Vec<String>,
+    ticker_running: bool,
+}
+
+/// 一个正在进行的下载的界面快照：已下载字节、总大小（未知为 None）、阶段与网速采样。
+struct DownloadProgress {
+    downloaded: u64,
+    total: Option<u64>,
+    stage: String,
+    sampler: format::SpeedSampler,
 }
 
 // ───────────────────────── 纯展示辅助 ─────────────────────────
@@ -148,7 +162,7 @@ fn stage_text(stage: &str) -> &'static str {
     }
 }
 
-fn progress_label(key: &str) -> String {
+pub(crate) fn progress_label(key: &str) -> String {
     match key {
         "sensevoice-small" => "SenseVoice 模型".to_string(),
         "transcribe-cli" => "SenseVoice 转写引擎".to_string(),
@@ -187,6 +201,7 @@ impl SettingsPage {
             statuses: HashMap::new(),
             progress: HashMap::new(),
             models: Vec::new(),
+            ticker_running: false,
         }
     }
 
@@ -205,19 +220,77 @@ impl SettingsPage {
     }
 
     pub fn on_event(&mut self, event: &AppEvent, cx: &mut Context<Self>) {
-        if let AppEvent::ModelProgress(progress) = event {
-            let model = progress.model.clone();
-            if progress.stage == "complete" {
-                self.progress.remove(&model);
-                self.refresh_statuses_for(&model, cx);
-            } else {
-                self.progress.insert(
-                    model,
-                    (progress.downloaded, progress.total, progress.stage.clone()),
-                );
+        match event {
+            AppEvent::ModelProgress(progress) => {
+                let model = progress.model.clone();
+                if progress.stage == "complete" {
+                    self.progress.remove(&model);
+                    self.refresh_statuses_for(&model, cx);
+                } else {
+                    let entry = self.progress.entry(model).or_insert_with(|| DownloadProgress {
+                        downloaded: 0,
+                        total: None,
+                        stage: progress.stage.clone(),
+                        sampler: format::SpeedSampler::new(),
+                    });
+                    entry.downloaded = progress.downloaded;
+                    entry.total = progress.total;
+                    entry.stage = progress.stage.clone();
+                    entry.sampler.observe(progress.downloaded);
+                    self.ensure_ticker(cx);
+                }
+                cx.notify();
             }
-            cx.notify();
+            AppEvent::DownloadFinished { key, error } => {
+                // 完成/失败改由事件泵统一弹窗口通知，这里只清理进度并刷新状态。
+                self.progress.remove(key);
+                self.busy = None;
+                if error.is_none() {
+                    let status_keys: &[&'static str] = match key.as_str() {
+                        "sensevoice-small" | "transcribe-cli" => &["sensevoice"],
+                        "whisper-vad" => &["whisper-vad"],
+                        _ if key.starts_with("whisper-") => &["whisper"],
+                        _ => &[],
+                    };
+                    for status_key in status_keys {
+                        if let Ok(status) = self.fetch_status(status_key) {
+                            self.statuses.insert(status_key.to_string(), status);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            _ => {}
         }
+    }
+
+    /// 下载进行中时每 500ms 重绘一次，让网速数字在没有新事件时也能刷新/过期。
+    fn ensure_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.ticker_running {
+            return;
+        }
+        self.ticker_running = true;
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let keep = this.update(cx, |page, cx| {
+                    if page.progress.is_empty() {
+                        page.ticker_running = false;
+                        return false;
+                    }
+                    let now = Instant::now();
+                    for entry in page.progress.values_mut() {
+                        entry.sampler.expire(now);
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// 下载完成后按 model key 重新检查对应的资源状态（同步文件检查，很快）。
@@ -546,14 +619,9 @@ impl SettingsPage {
     fn finish_download(&mut self, status_key: &'static str, result: Result<ModelStatus, String>, cx: &mut Context<Self>) {
         self.busy = None;
         self.progress.clear();
-        match result {
-            Ok(status) => {
-                self.statuses.insert(status_key.to_string(), status);
-                self.notice = Some((NoticeKind::Success, "下载完成，状态已刷新".to_string()));
-            }
-            Err(error) => {
-                self.notice = Some((NoticeKind::Error, format!("下载失败：{error}")));
-            }
+        // 完成/失败提示由事件泵以窗口通知呈现；这里只更新状态，避免双重提示。
+        if let Ok(status) = result {
+            self.statuses.insert(status_key.to_string(), status);
         }
         cx.notify();
     }
@@ -791,9 +859,10 @@ impl SettingsPage {
             .child(section_heading("用户提示词", "说明如何根据关键帧、语音转写与元数据生成标题、简介与标签。", &theme))
             .child(Textarea::new(&prompt).h(px(180.)).w_full());
 
+        let preset_name = form.read(cx).preset_name.clone();
         let mut preset_card = self.tab_card(&theme).child(section_heading(
             "提示词预设",
-            "选择内置预设后点击「应用预设」，会覆盖上方两个输入框；预设本身不在界面中编辑，保存时原样保留。",
+            "可保存多套命名提示词：调整上方两个输入框与预设名称后，另存为新预设或更新所选预设；修改后点击底部「保存设置」生效。",
             &theme,
         ));
         if presets.is_empty() {
@@ -801,7 +870,7 @@ impl SettingsPage {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("当前没有提示词预设。可通过「恢复默认设置」重新载入内置预设。"),
+                    .child("还没有提示词预设。填写名称后点击「另存为新预设」，即可保存当前两段提示词。"),
             );
         } else {
             let mut chips = div().flex().flex_wrap().gap_2();
@@ -814,11 +883,26 @@ impl SettingsPage {
                         .small()
                         .selected(selected)
                         .when(selected, |b| b.text_color(theme.primary))
-                        .on_click(cx.listener(move |this, _, _, cx| this.update_form(cx, |f, _| f.selected_preset = index))),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(form) = this.form.clone() {
+                                form.update(cx, |f, cx| f.select_preset(index, window, cx));
+                            }
+                            cx.notify();
+                        })),
                 );
             }
-            let current_name = presets.get(selected_preset).map(|p| p.name.clone()).unwrap_or_default();
-            preset_card = preset_card.child(chips).child(
+            preset_card = preset_card.child(chips);
+        }
+        let has_selected = !presets.is_empty() && selected_preset < presets.len();
+        let current_name = presets.get(selected_preset).map(|p| p.name.clone()).unwrap_or_default();
+        preset_card = preset_card
+            .child(field(
+                "预设名称",
+                Some("最多 64 个字符；不能与已有预设重名（忽略大小写）"),
+                Input::new(&preset_name).w_full().into_any_element(),
+                &theme,
+            ))
+            .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -830,7 +914,8 @@ impl SettingsPage {
                             .small()
                             .icon(IconName::ArrowDown)
                             .label("应用预设")
-                            .disabled(busy)
+                            .tooltip("把所选预设的提示词写入上方两个输入框")
+                            .disabled(busy || !has_selected)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let mut applied: Option<String> = None;
                                 this.update_form(cx, |f, cx| {
@@ -842,9 +927,68 @@ impl SettingsPage {
                                 cx.notify();
                             })),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("当前选中：{current_name}"))),
+                    .child(
+                        Button::new("settings-preset-add")
+                            .outline()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("另存为新预设")
+                            .tooltip("用当前两段提示词与预设名称创建一套新预设")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let Some(form) = this.form.clone() else { return; };
+                                let result = form.update(cx, |f, cx| f.add_preset(cx));
+                                this.notice = Some(match result {
+                                    Ok(name) => (NoticeKind::Success, format!("已另存为预设「{name}」，保存设置后生效")),
+                                    Err(error) => (NoticeKind::Error, error),
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-preset-update")
+                            .outline()
+                            .small()
+                            .icon(IconName::Check)
+                            .label("更新所选预设")
+                            .tooltip("用当前提示词与名称覆盖所选预设")
+                            .disabled(busy || !has_selected)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let Some(form) = this.form.clone() else { return; };
+                                let result = form.update(cx, |f, cx| f.update_preset(cx));
+                                this.notice = Some(match result {
+                                    Ok(name) => (NoticeKind::Success, format!("已更新预设「{name}」，保存设置后生效")),
+                                    Err(error) => (NoticeKind::Error, error),
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-preset-remove")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Delete)
+                            .label("删除预设")
+                            .tooltip("从列表中删除所选预设；保存设置后生效")
+                            .disabled(busy || !has_selected)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let Some(form) = this.form.clone() else { return; };
+                                let result = form.update(cx, |f, cx| f.remove_preset(window, cx));
+                                this.notice = Some(match result {
+                                    Ok(name) => (NoticeKind::Success, format!("已删除预设「{name}」，保存设置后生效")),
+                                    Err(error) => (NoticeKind::Error, error),
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .when(!has_selected, |d| d.child("当前没有选中预设。"))
+                    .when(has_selected, |d| d.child(format!("当前选中：{current_name} · 共 {} 套", presets.len()))),
             );
-        }
 
         div().flex().flex_col().gap_4().child(card1).child(card2).child(preset_card).into_any_element()
     }
@@ -1209,17 +1353,19 @@ impl SettingsPage {
             block = block.child(meta);
         }
         for key in progress_keys {
-            if let Some((downloaded, total, stage)) = self.progress.get(key) {
-                let pct = match total {
-                    Some(t) if *t > 0 => {
-                        Some(((*downloaded as f64 / *t as f64) * 100.0).clamp(0.0, 100.0) as f32)
-                    }
-                    _ => None,
-                };
+            if let Some(entry) = self.progress.get(key) {
+                let downloaded = entry.downloaded;
+                let total = entry.total.filter(|t| *t > 0);
+                let pct = total.map(|t| ((downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as f32);
                 let detail = match total {
-                    Some(t) => format!("{} / {}", format::format_bytes(*downloaded), format::format_bytes(*t)),
-                    None => format!("{} / 未知大小", format::format_bytes(*downloaded)),
+                    Some(t) => format!("{} / {}", format::format_bytes(downloaded), format::format_bytes(t)),
+                    None => format!("已下载 {} / 未知大小", format::format_bytes(downloaded)),
                 };
+                let percent_text = match pct {
+                    Some(p) => format!("{p:.1}%"),
+                    None => "大小未知".to_string(),
+                };
+                let speed_text = format!("网速 {}", format::format_speed(entry.sampler.speed_bps().unwrap_or(f64::NAN)));
                 block = block.child(
                     div()
                         .flex()
@@ -1232,14 +1378,24 @@ impl SettingsPage {
                                 .justify_between()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!("{} · {}", progress_label(key), stage_text(stage)))
-                                .child(detail),
+                                .child(format!("{} · {}", progress_label(key), stage_text(&entry.stage)))
+                                .child(percent_text),
                         )
                         .child(
                             Progress::new((ElementId::from("settings-progress"), key.clone()))
                                 .value(pct.unwrap_or(0.))
                                 .loading(pct.is_none())
                                 .w_full(),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(detail)
+                                .child(speed_text),
                         ),
                 );
             }
@@ -1413,6 +1569,95 @@ impl SettingsPage {
             .child(vad_card)
             .into_any_element()
     }
+
+    // ───────────────────────── 渲染：通知 ─────────────────────────
+
+    fn render_notify_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(form) = self.form.clone() else {
+            return div().into_any_element();
+        };
+        let (notifications_enabled, sound_enabled) = {
+            let f = form.read(cx);
+            (f.notifications_enabled, f.sound_enabled)
+        };
+        let card = self
+            .tab_card(&theme)
+            .child(section_heading(
+                "处理通知",
+                "导入、拦截已处理视频、单个视频处理结束，以及模型/引擎下载完成或失败时，在窗口右上角弹出通知；修改后需点击「保存设置」生效。",
+                &theme,
+            ))
+            .child(switch_row(
+                "settings-notifications-enabled",
+                "启用通知",
+                "在窗口右上角显示导入、处理与下载的结果通知",
+                notifications_enabled,
+                false,
+                &theme,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    let value = *checked;
+                    this.update_form(cx, |f, _| f.notifications_enabled = value);
+                }),
+            ))
+            .child(switch_row(
+                "settings-sound-enabled",
+                "启用提示音",
+                "弹出通知时播放系统提示音；受系统音量与声音方案影响，关闭通知时不播放",
+                sound_enabled,
+                false,
+                &theme,
+                cx.listener(|this, checked: &bool, _, cx| {
+                    let value = *checked;
+                    this.update_form(cx, |f, _| f.sound_enabled = value);
+                }),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("settings-notify-test")
+                            .outline()
+                            .small()
+                            .icon(IconName::Bell)
+                            .label("发送测试通知")
+                            .tooltip("按已保存的开关设置立即弹出一条测试通知；不保存未提交的修改")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let settings = config::get_settings(&this.backend);
+                                if !settings.notifications_enabled {
+                                    this.notice = Some((NoticeKind::Error, "通知已在已保存的设置中关闭，请先开启并保存设置".to_string()));
+                                    cx.notify();
+                                    return;
+                                }
+                                notify::show(
+                                    window,
+                                    cx,
+                                    NotifySpec {
+                                        kind: NotifyKind::Info,
+                                        title: "测试通知".to_string(),
+                                        message: "通知与提示音工作正常。".to_string(),
+                                        key: "settings-test".to_string(),
+                                    },
+                                );
+                                if settings.sound_enabled {
+                                    notify::play_sound(NotifyKind::Info);
+                                }
+                                this.notice = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("测试按钮使用已保存的设置；开关改动后请先保存。"),
+                    ),
+            );
+        div().flex().flex_col().gap_4().child(card).into_any_element()
+    }
 }
 
 impl Render for SettingsPage {
@@ -1427,6 +1672,7 @@ impl Render for SettingsPage {
             SettingsTab::Naming => self.render_naming_tab(cx),
             SettingsTab::Transcribe => self.render_transcribe_tab(cx),
             SettingsTab::Dependencies => self.render_deps_tab(cx),
+            SettingsTab::Notify => self.render_notify_tab(cx),
         };
         let footer = self.render_footer(cx);
         div()

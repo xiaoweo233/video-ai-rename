@@ -55,6 +55,12 @@ pub struct Settings {
     pub prompt_presets: Vec<PromptPreset>,
     pub ffmpeg_path: String,
     pub ffprobe_path: String,
+    /// 导入/处理/下载等异步结果是否用窗口通知提示；缺省为开启（兼容旧配置）。
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+    /// 弹出通知时是否播放系统提示音；缺省为开启（兼容旧配置）。
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -171,11 +177,8 @@ pub(crate) struct ModelProgress {
     pub(crate) total: Option<u64>,
     pub(crate) stage: String,
 }
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub(crate) struct ImportOutcome {
     pub(crate) added: Vec<QueueItem>,
     pub(crate) skipped: Vec<String>,
 }
-
-

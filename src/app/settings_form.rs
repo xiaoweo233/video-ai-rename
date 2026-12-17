@@ -25,6 +25,8 @@ pub struct SettingsForm {
     pub prompt: Entity<TextareaState>,
     pub prompt_presets: Vec<PromptPreset>,
     pub selected_preset: usize,
+    /// 「预设名称」输入框：另存/更新时使用。
+    pub preset_name: Entity<InputState>,
     // ── 命名与输出 ──
     pub include_date: bool,
     pub include_original: bool,
@@ -52,6 +54,9 @@ pub struct SettingsForm {
     // ── 依赖 ──
     pub ffmpeg_path: Entity<InputState>,
     pub ffprobe_path: Entity<InputState>,
+    // ── 通知 ──
+    pub notifications_enabled: bool,
+    pub sound_enabled: bool,
 }
 
 fn text_input(
@@ -122,6 +127,12 @@ impl SettingsForm {
 
         let prompt_presets = settings.prompt_presets.clone();
         let selected_preset = 0;
+        let preset_name = text_input(
+            window,
+            cx,
+            "输入预设名称",
+            &prompt_presets.first().map(|p| p.name.clone()).unwrap_or_default(),
+        );
 
         Self {
             base_url,
@@ -136,6 +147,7 @@ impl SettingsForm {
             prompt,
             prompt_presets,
             selected_preset,
+            preset_name,
             include_date: settings.include_date,
             include_original: settings.include_original,
             enable_marker: settings.enable_marker,
@@ -160,6 +172,8 @@ impl SettingsForm {
             whisper_vad_args,
             ffmpeg_path,
             ffprobe_path,
+            notifications_enabled: settings.notifications_enabled,
+            sound_enabled: settings.sound_enabled,
         }
     }
 
@@ -209,10 +223,96 @@ impl SettingsForm {
         self.whisper_language = normalize_whisper_language(&settings.whisper_language);
         self.whisper_vad = settings.whisper_vad;
         self.whisper_gpu = settings.whisper_gpu;
+        self.notifications_enabled = settings.notifications_enabled;
+        self.sound_enabled = settings.sound_enabled;
         self.prompt_presets = settings.prompt_presets.clone();
         if self.selected_preset >= self.prompt_presets.len() {
             self.selected_preset = 0;
         }
+        let name = self
+            .prompt_presets
+            .get(self.selected_preset)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        self.preset_name
+            .update(cx, |state, cx| state.set_value(name, window, cx));
+    }
+
+    /// 选中一套预设，并把它的名称回填到「预设名称」输入框。
+    pub fn select_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preset) = self.prompt_presets.get(index).cloned() else {
+            return;
+        };
+        self.selected_preset = index;
+        self.preset_name
+            .update(cx, |state, cx| state.set_value(preset.name, window, cx));
+    }
+
+    /// 读取两个提示词文本域的当前值。
+    fn current_prompts(&self, cx: &App) -> (String, String) {
+        (
+            self.system_prompt.read(cx).value().to_string(),
+            self.prompt.read(cx).value().to_string(),
+        )
+    }
+
+    /// 校验预设名称：非空、≤64 字、忽略大小写不重复（可排除正在更新的自身）。
+    fn checked_preset_name(&self, cx: &App, exclude: Option<usize>) -> Result<String, String> {
+        let name = self.preset_name.read(cx).value().trim().to_string();
+        validate_preset_name(&self.prompt_presets, &name, exclude)
+    }
+
+    /// 用当前两个文本域另存为一套新预设，成功后选中它。
+    pub fn add_preset(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
+        if self.prompt_presets.len() >= MAX_PROMPT_PRESETS {
+            return Err(format!("提示词预设最多 {MAX_PROMPT_PRESETS} 套"));
+        }
+        let name = self.checked_preset_name(cx, None)?;
+        let (system_prompt, prompt) = self.current_prompts(cx);
+        self.prompt_presets.push(PromptPreset {
+            name: name.clone(),
+            system_prompt,
+            prompt,
+        });
+        self.selected_preset = self.prompt_presets.len() - 1;
+        Ok(name)
+    }
+
+    /// 用当前两个文本域与名称覆盖所选预设。
+    pub fn update_preset(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
+        let index = self.selected_preset;
+        if index >= self.prompt_presets.len() {
+            return Err("请先选择要更新的预设".into());
+        }
+        let name = self.checked_preset_name(cx, Some(index))?;
+        let (system_prompt, prompt) = self.current_prompts(cx);
+        let preset = &mut self.prompt_presets[index];
+        preset.name = name.clone();
+        preset.system_prompt = system_prompt;
+        preset.prompt = prompt;
+        Ok(name)
+    }
+
+    /// 删除所选预设并修正选中下标；返回被删除的预设名。
+    pub fn remove_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<String, String> {
+        let index = self.selected_preset;
+        if index >= self.prompt_presets.len() {
+            return Err("请先选择要删除的预设".into());
+        }
+        let removed = self.prompt_presets.remove(index);
+        if self.prompt_presets.is_empty() {
+            self.selected_preset = 0;
+        } else if self.selected_preset >= self.prompt_presets.len() {
+            self.selected_preset = self.prompt_presets.len() - 1;
+        }
+        let next_name = self
+            .prompt_presets
+            .get(self.selected_preset)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        self.preset_name
+            .update(cx, |state, cx| state.set_value(next_name, window, cx));
+        Ok(removed.name)
     }
 
     /// 把所选预设的 system_prompt / prompt 写入两个多行输入框。
@@ -295,6 +395,8 @@ impl SettingsForm {
             ai_workers,
             system_prompt: self.system_prompt.read(cx).value().to_string(),
             prompt: self.prompt.read(cx).value().to_string(),
+            notifications_enabled: self.notifications_enabled,
+            sound_enabled: self.sound_enabled,
             include_date: self.include_date,
             include_original: self.include_original,
             enable_marker: self.enable_marker,
@@ -322,6 +424,35 @@ impl SettingsForm {
             ffprobe_path: self.ffprobe_path.read(cx).value().to_string(),
         })
     }
+}
+
+/// 把未知的转写引擎归一为 `whisper`（界面只提供 whisper / sensevoice 两个选项）。
+/// 提示词预设上限，与 `core::config::validate_presets` 保持一致。
+pub const MAX_PROMPT_PRESETS: usize = 50;
+
+/// 校验预设名称：非空、不超过 64 个字符、忽略大小写不与其他预设重名。
+/// `exclude` 用于「更新所选预设」时排除自身。
+pub fn validate_preset_name(
+    presets: &[PromptPreset],
+    name: &str,
+    exclude: Option<usize>,
+) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("请输入预设名称".into());
+    }
+    if name.chars().count() > 64 {
+        return Err("预设名称不能超过 64 个字符".into());
+    }
+    let lower = name.to_lowercase();
+    let duplicated = presets
+        .iter()
+        .enumerate()
+        .any(|(index, preset)| Some(index) != exclude && preset.name.trim().to_lowercase() == lower);
+    if duplicated {
+        return Err(format!("已存在名为「{name}」的预设，请换一个名称"));
+    }
+    Ok(name.to_string())
 }
 
 /// 把未知的转写引擎归一为 `whisper`（界面只提供 whisper / sensevoice 两个选项）。
@@ -380,5 +511,39 @@ pub fn language_label(code: &str) -> &'static str {
         "uk" => "乌克兰语",
         "nl" => "荷兰语",
         _ => "其他",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 不要 `use super::*`：gpui_kit::* 里的 `test` 宏会遮蔽内置 `#[test]`。
+    use super::validate_preset_name;
+    use crate::core::types::PromptPreset;
+
+    fn preset(name: &str) -> PromptPreset {
+        PromptPreset { name: name.into(), system_prompt: String::new(), prompt: String::new() }
+    }
+
+    #[test]
+    fn preset_name_must_be_non_empty_and_bounded() {
+        let presets = vec![preset("默认预设")];
+        assert_eq!(validate_preset_name(&presets, "  旅行  ", None).unwrap(), "旅行");
+        assert!(validate_preset_name(&presets, "   ", None).is_err());
+        let long = "名".repeat(65);
+        assert!(validate_preset_name(&presets, &long, None).is_err());
+        let just_fit = "名".repeat(64);
+        assert!(validate_preset_name(&presets, &just_fit, None).is_ok());
+    }
+
+    #[test]
+    fn preset_names_are_unique_ignoring_case_and_trim() {
+        let presets = vec![preset("Travel"), preset("美食")];
+        let err = validate_preset_name(&presets, " travel ", None).unwrap_err();
+        assert!(err.contains("已存在"), "{err}");
+        // 更新自身时允许沿用原名（忽略大小写与首尾空白）。
+        assert_eq!(validate_preset_name(&presets, "TRAVEL", Some(0)).unwrap(), "TRAVEL");
+        // 但不能改成其他预设的名字。
+        assert!(validate_preset_name(&presets, "美食", Some(0)).is_err());
+        assert!(validate_preset_name(&presets, "新的名字", Some(0)).is_ok());
     }
 }

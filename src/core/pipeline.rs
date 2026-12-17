@@ -103,6 +103,17 @@ pub(crate) async fn process(
         }
     }
     s.inner.lock().unwrap().cancel.remove(&id);
+    let finished = s
+        .inner
+        .lock()
+        .unwrap()
+        .items
+        .iter()
+        .find(|i| i.id == id)
+        .cloned();
+    if let Some(item) = finished {
+        app.emit(AppEvent::ItemFinished(item));
+    }
 }
 
 pub(crate) async fn process_inner(
@@ -445,6 +456,17 @@ pub(crate) fn start(
                         i.error = Some("已取消".into())
                     });
                     s.inner.lock().unwrap().cancel.remove(&id);
+                    let cancelled_item = s
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .items
+                        .iter()
+                        .find(|i| i.id == id)
+                        .cloned();
+                    if let Some(item) = cancelled_item {
+                        worker.emit(AppEvent::ItemFinished(item));
+                    }
                     continue;
                 }
                 process(

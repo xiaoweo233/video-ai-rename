@@ -28,6 +28,10 @@ base64 = "0.22"
 chrono = "0.4"
 rfd = "0.18"
 
+[target.'cfg(windows)'.dependencies]
+# 仅用 MessageBeep 播放系统提示音；版本与 Cargo.lock 中已有版本一致，无需新下载。
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 opt-level = 2
 lto = false

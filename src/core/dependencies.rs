@@ -3,7 +3,10 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 
 
 use crate::state::*;
@@ -282,6 +285,7 @@ pub(crate) async fn download_transcription_model(
             None,
         ),
     }
+    emit_download_finished(&app, &model, result.as_ref().err().cloned());
     result?;
     sensevoice_status(&app)
 }
@@ -353,6 +357,7 @@ pub(crate) async fn download_transcription_engine(
             None,
         ),
     }
+    emit_download_finished(&app, "transcribe-cli", result.as_ref().err().cloned());
     result?;
     sensevoice_status(&app)
 }
@@ -435,6 +440,7 @@ pub(crate) async fn download_engine_file(app: &Shared, target: &Path) -> Result<
     file.set_len(total).map_err(|e| e.to_string())?;
     let file = Arc::new(std::sync::Mutex::new(file));
     let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let throttle = Arc::new(ProgressThrottle::new());
 
     let workers = 4u64;
     let mut tasks = Vec::new();
@@ -444,12 +450,13 @@ pub(crate) async fn download_engine_file(app: &Shared, target: &Path) -> Result<
         let file = file.clone();
         let progress = progress.clone();
         let app = app.clone();
+        let throttle = throttle.clone();
         tasks.push(tokio::spawn(async move {
             let chunk = DOWNLOAD_CHUNK;
             let mut start = index * chunk;
             while start < total {
                 let end = (start + chunk - 1).min(total - 1);
-                let response = client
+                let mut response = client
                     .get(&url)
                     .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
                     .send()
@@ -458,24 +465,11 @@ pub(crate) async fn download_engine_file(app: &Shared, target: &Path) -> Result<
                 if !response.status().is_success() {
                     return Err(format!("引擎分片返回 HTTP {}", response.status()));
                 }
-                let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-                {
-                    use std::io::{Seek, SeekFrom};
-                    let mut guard = file.lock().unwrap();
-                    guard
-                        .seek(SeekFrom::Start(start))
-                        .map_err(|e| e.to_string())?;
-                    guard.write_all(&bytes).map_err(|e| e.to_string())?;
+                let expected = end - start + 1;
+                let written = write_range_stream(&app, &mut response, &file, start, &progress, total, "transcribe-cli", &throttle).await?;
+                if written != expected {
+                    return Err(format!("引擎分片长度不符：期望 {expected}，实际 {written}"));
                 }
-                let done = progress
-                    .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed)
-                    + bytes.len() as u64;
-                let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
-                        model: "transcribe-cli".into(),
-                        downloaded: done,
-                        total: Some(total),
-                        stage: "downloading".into(),
-                    }));
                 start += chunk * workers;
             }
             Ok::<(), String>(())
@@ -499,6 +493,7 @@ pub(crate) async fn download_engine_file(app: &Shared, target: &Path) -> Result<
     if size != total {
         return Err(format!("引擎文件大小不符：期望 {total}，实际 {size}"));
     }
+    emit_progress(app, "transcribe-cli", total, Some(total), "downloading");
     Ok(size)
 }
 
@@ -545,6 +540,7 @@ pub(crate) async fn download_sensevoice(
             .open(&temp)
             .map_err(|e| e.to_string())?;
         let mut downloaded = 0u64;
+        let throttle = ProgressThrottle::new();
         while let Some(bytes) = response
             .chunk()
             .await
@@ -556,12 +552,9 @@ pub(crate) async fn download_sensevoice(
             }
             file.write_all(&bytes)
                 .map_err(|e| format!("保存模型失败：{e}"))?;
-            let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
-                    model: model.into(),
-                    downloaded,
-                    total,
-                    stage: "downloading".into(),
-                }));
+            if throttle.ready() {
+                emit_progress(app, model, downloaded, total, "downloading");
+            }
         }
         file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
@@ -569,12 +562,7 @@ pub(crate) async fn download_sensevoice(
             return Err("模型不完整或 GGUF 文件头无效，已拒绝安装".into());
         }
         safe_move(&temp, target)?; // no overwrite, atomic on the same filesystem on Windows
-        let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
-                model: model.into(),
-                downloaded,
-                total,
-                stage: "complete".into(),
-            }));
+        emit_progress(app, model, downloaded, total, "complete");
         Ok(())
     }
     .await;
@@ -881,6 +869,7 @@ pub(crate) async fn download_whisper_vad_model(
         Ok(()) => log(&app, "INFO", "Silero VAD 模型下载完成", None),
         Err(e) => log(&app, "ERROR", &format!("Silero VAD 模型下载失败：{e}"), None),
     }
+    emit_download_finished(&app, &key, result.as_ref().err().cloned());
     result?;
     whisper_vad_status(&app)
 }
@@ -983,6 +972,7 @@ async fn chunked_download(
     file.set_len(total).map_err(|e| e.to_string())?;
     let file = Arc::new(std::sync::Mutex::new(file));
     let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let throttle = Arc::new(ProgressThrottle::new());
     let workers = 16u64;
     let chunk = DOWNLOAD_CHUNK;
     let mut tasks = Vec::new();
@@ -993,11 +983,12 @@ async fn chunked_download(
         let progress = progress.clone();
         let app = app.clone();
         let key = key.to_string();
+        let throttle = throttle.clone();
         tasks.push(tokio::spawn(async move {
             let mut start = index * chunk;
             while start < total {
                 let end = (start + chunk - 1).min(total - 1);
-                let response = client
+                let mut response = client
                     .get(&url)
                     .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
                     .send()
@@ -1006,24 +997,11 @@ async fn chunked_download(
                 if response.status().as_u16() != 206 && !response.status().is_success() {
                     return Err(format!("分片返回 HTTP {}", response.status()));
                 }
-                let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-                {
-                    use std::io::{Seek, SeekFrom};
-                    let mut guard = file.lock().unwrap();
-                    guard
-                        .seek(SeekFrom::Start(start))
-                        .map_err(|e| e.to_string())?;
-                    guard.write_all(&bytes).map_err(|e| e.to_string())?;
+                let expected = end - start + 1;
+                let written = write_range_stream(&app, &mut response, &file, start, &progress, total, &key, &throttle).await?;
+                if written != expected {
+                    return Err(format!("分片长度不符：期望 {expected}，实际 {written}"));
                 }
-                let done = progress
-                    .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed)
-                    + bytes.len() as u64;
-                let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
-                        model: key.clone(),
-                        downloaded: done,
-                        total: Some(total),
-                        stage: "downloading".into(),
-                    }));
                 start += chunk * workers;
             }
             Ok::<(), String>(())
@@ -1047,6 +1025,7 @@ async fn chunked_download(
     if size != total {
         return Err(format!("文件大小不符：期望 {total}，实际 {size}"));
     }
+    emit_progress(app, key, total, Some(total), "downloading");
     Ok(size)
 }
 
@@ -1073,17 +1052,15 @@ async fn stream_download(
         .open(target)
         .map_err(|e| format!("创建下载文件失败：{e}"))?;
     let mut written = 0u64;
+    let throttle = ProgressThrottle::new();
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
                 file.write_all(&chunk).map_err(|e| format!("写入失败：{e}"))?;
                 written += chunk.len() as u64;
-                let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
-                        model: key.to_owned(),
-                        downloaded: written,
-                        total: Some(total),
-                        stage: "downloading".into(),
-                    }));
+                if throttle.ready() {
+                    emit_progress(app, key, written, Some(total), "downloading");
+                }
             }
             Ok(None) => break,
             Err(e) => return Err(format!("下载中断：{e}")),
@@ -1094,6 +1071,7 @@ async fn stream_download(
     if written != total {
         return Err(format!("文件大小不符：期望 {total}，实际 {written}"));
     }
+    emit_progress(app, key, written, Some(total), "downloading");
     Ok(written)
 }
 
@@ -1176,6 +1154,7 @@ pub(crate) async fn download_whisper_engine(
         Ok(()) => log(&app, "INFO", "Whisper 引擎下载完成", None),
         Err(e) => log(&app, "ERROR", &format!("Whisper 引擎下载失败：{e}"), None),
     }
+    emit_download_finished(&app, "whisper-cli", result.as_ref().err().cloned());
     result?;
     whisper_status(&app)
 }
@@ -1230,6 +1209,7 @@ pub(crate) async fn download_whisper_model(
         Ok(()) => log(&app, "INFO", &format!("Whisper 模型 ggml-{model} 下载完成"), None),
         Err(e) => log(&app, "ERROR", &format!("Whisper 模型下载失败：{e}"), None),
     }
+    emit_download_finished(&app, &key, result.as_ref().err().cloned());
     result?;
     whisper_status(&app)
 }
@@ -1246,4 +1226,80 @@ fn response_total(response: &reqwest::Response) -> Option<u64> {
         }
     }
     response.content_length()
+}
+
+// ==================== 下载进度上报辅助 ====================
+
+/// 下载进度事件的最小间隔（约 200ms），避免每个网络块都触发一次界面重绘。
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+
+/// 简单的节流器：首次立即放行，之后间隔不足 `PROGRESS_EMIT_INTERVAL` 时跳过。
+struct ProgressThrottle {
+    last: Mutex<Option<Instant>>,
+}
+
+impl ProgressThrottle {
+    fn new() -> Self {
+        Self { last: Mutex::new(None) }
+    }
+
+    fn ready(&self) -> bool {
+        let mut last = self.last.lock().unwrap();
+        match *last {
+            Some(t) if t.elapsed() < PROGRESS_EMIT_INTERVAL => false,
+            _ => {
+                *last = Some(Instant::now());
+                true
+            }
+        }
+    }
+}
+
+fn emit_progress(app: &Shared, key: &str, downloaded: u64, total: Option<u64>, stage: &str) {
+    let _ = app.emit(AppEvent::ModelProgress(ModelProgress {
+        model: key.to_string(),
+        downloaded,
+        total,
+        stage: stage.to_string(),
+    }));
+}
+
+/// 把一个 HTTP Range 响应的正文逐块写到文件的 `start` 偏移处，并累计共享进度。
+/// 返回本片实际写入的字节数。
+async fn write_range_stream(
+    app: &Shared,
+    response: &mut reqwest::Response,
+    file: &Mutex<std::fs::File>,
+    start: u64,
+    progress: &std::sync::atomic::AtomicU64,
+    total: u64,
+    key: &str,
+    throttle: &ProgressThrottle,
+) -> Result<u64, String> {
+    use std::io::{Seek, SeekFrom};
+    let mut written = 0u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("读取分片数据失败：{e}"))?
+    {
+        {
+            let mut guard = file.lock().unwrap();
+            guard
+                .seek(SeekFrom::Start(start + written))
+                .map_err(|e| e.to_string())?;
+            guard.write_all(&chunk).map_err(|e| e.to_string())?;
+        }
+        written += chunk.len() as u64;
+        let done = progress.fetch_add(chunk.len() as u64, Ordering::Relaxed) + chunk.len() as u64;
+        if throttle.ready() {
+            emit_progress(app, key, done, Some(total), "downloading");
+        }
+    }
+    Ok(written)
+}
+
+/// 下载结束（成功或失败）时发出通知事件；由界面事件泵决定是否弹出提示。
+fn emit_download_finished(app: &Shared, key: &str, error: Option<String>) {
+    let _ = app.emit(AppEvent::DownloadFinished { key: key.to_string(), error });
 }

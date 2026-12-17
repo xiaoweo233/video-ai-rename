@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::AlertDialog;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Window};
 
 /// Ask the user to confirm a destructive or irreversible action. `on_confirm`
@@ -37,21 +36,3 @@ pub fn confirm(
     });
 }
 
-pub fn notify_error(window: &mut Window, cx: &mut App, message: impl Into<String>) {
-    window.push_notification(
-        Notification::error(message.into()).autohide(false),
-        cx,
-    );
-}
-
-pub fn notify_success(window: &mut Window, cx: &mut App, message: impl Into<String>) {
-    window.push_notification(Notification::success(message.into()), cx);
-}
-
-pub fn notify_warning(window: &mut Window, cx: &mut App, message: impl Into<String>) {
-    window.push_notification(Notification::warning(message.into()), cx);
-}
-
-pub fn notify_info(window: &mut Window, cx: &mut App, message: impl Into<String>) {
-    window.push_notification(Notification::info(message.into()), cx);
-}
