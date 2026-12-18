@@ -1,5 +1,7 @@
 # 视频 AI 改名器（video-ai-rename）
 
+使用AI给视频文件批量重命名
+
 用 Rust + [GPUI Kit](https://gpui-kit.com) 重写的桌面应用：导入视频后提取关键帧、可选语音转写，交给 OpenAI 兼容的视觉模型分析内容，给出中文标题/简介/标签建议，再经你确认后把文件改名为规范名称并归档 NFO/SRT。
 
 > 本仓库的 `src/core/` 业务核心移植自 `原型/`（Tauri 后端）的 Rust 代码，界面层 `src/app/` 是全新的 GPUI Kit 原生实现；`原型/` 仅作参考保留，不参与构建。
