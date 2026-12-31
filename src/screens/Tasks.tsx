@@ -1,17 +1,17 @@
-// Tasks page: queue list, import actions, batch controls and per-item actions.
+// Tasks page: queue views (icon grid / info list), toolbar, import actions and detail sidebar.
 
-import { computed, List, signal, Text, View, Image } from "nsh";
-import { revealPath } from "nsh/desktop";
+import { computed, signal, Text, View } from "nsh";
 import {
   Alert,
   AlertAction,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
-  Card,
   DropdownMenu,
   DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -20,50 +20,37 @@ import {
   EmptyTitle,
   Icon,
   Input,
-  Progress,
   ResizablePanel,
   ResizablePanelGroup,
-  toast,
 } from "nsh-ui";
 import { PageHeader } from "../components/PageHeader";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { TaskDetailPanel, TaskDetailPlaceholder } from "../components/TaskDetailPanel";
+import { QueueInfoList } from "../components/QueueInfoList";
+import { QueueIconGrid } from "../components/QueueIconGrid";
 import {
   getBatchRunning,
   getBoot,
   getPreviewOnly,
   getQueue,
+  getQueueView,
   getResources,
   getSettings,
   setPage,
   setPreviewOnly,
+  setQueueView,
 } from "../store";
 import {
   addFilesFromDialog,
   addFolderFromDialog,
   addPaths,
   approveBatch,
-  approveItem,
   cancelAll,
-  cancelItem,
   clearQueue,
-  ignoreItem,
   removeItem,
-  reprocessItem,
-  requeueItem,
-  retryItem,
-  runItem,
   startBatch,
-  undoItem,
 } from "../lib/pipeline";
-import {
-  formatBytes,
-  formatDateTime,
-  formatDuration,
-  isBusyStatus,
-  queueSummary,
-  statusInfo,
-} from "../lib/format";
+import { isBusyStatus, queueSummary } from "../lib/format";
 
 export function Tasks() {
   const selectedId = signal<string | null>(null);
@@ -77,11 +64,9 @@ export function Tasks() {
   const pendingCount = computed(
     () => getQueue().filter((item) => item.status === "pendingApproval" && !item.preview).length,
   );
-  const activeCount = computed(() => getQueue().filter((item) => isBusyStatus(item.status)).length);
   const settings = () => getSettings();
   const resources = () => getResources();
   const tiny = () => resources()?.tinyasr;
-  const whisper = () => resources()?.whisper;
   const showNoEngine = computed(() => {
     const res = resources();
     if (!res || !settings().enableWhisper) return false;
@@ -97,15 +82,14 @@ export function Tasks() {
     );
   });
 
-  const openLocation = async (path: string) => {
-    try {
-      await revealPath(path);
-    } catch (error) {
-      toast("无法打开文件位置", {
-        description: error instanceof Error ? error.message : String(error),
-        kind: "error",
-      });
-    }
+  const selectItem = (id: string) => {
+    selectedId.set(id);
+    detailCollapsed.set(false);
+  };
+
+  const handleRemove = (id: string) => {
+    const removed = removeItem(id);
+    if (removed && selectedId() === id) selectedId.set(null);
   };
 
   const confirmClear = () => {
@@ -254,229 +238,107 @@ export function Tasks() {
         handleAccessibilityLabel="调整详情栏宽度"
       >
         <ResizablePanel minSize={280}>
-          <View class="flex-1 min-h-0 pr-3">
+          <View class="flex-1 min-h-0 pr-3 gap-2">
+            <View class="flex-row items-center justify-between gap-2 shrink-0">
+              <Text class="text-xs text-muted-foreground">
+                {getQueue().length > 0 ? `${getQueue().length} 个项目` : "队列"}
+              </Text>
+              <DropdownMenu
+                trigger={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={getQueueView() === "icons" ? "layout-dashboard" : "file"}
+                    accessibilityLabel="切换队列视图"
+                  >
+                    {getQueueView() === "icons" ? "图标" : "信息列表"}
+                  </Button>
+                }
+              >
+                <DropdownMenuLabel>队列视图</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={getQueueView()}
+                  onChange={({ value }) => {
+                    if (value === "icons" || value === "list") setQueueView(value);
+                  }}
+                >
+                  <DropdownMenuRadioItem
+                    value="icons"
+                    icon="layout-dashboard"
+                    description="缩略图网格，点击条目查看详情"
+                  >
+                    图标
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem
+                    value="list"
+                    icon="file"
+                    description="紧凑行，显示媒体信息、建议与操作"
+                  >
+                    信息列表
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </DropdownMenu>
+            </View>
+
             <If
               when={getQueue().length === 0}
               else={
-                <Card class="flex-1">
-                  <List
-                    each={getQueue()}
-                    keyExtractor={(item) => item.id}
-                    estimatedItemSize={188}
-                    class="flex-1"
-                  >
-              {(item) => (
-                <View class="border-b border-border p-4">
-                  <View class="flex-row gap-3">
-                    <View class="w-24 h-16 rounded-md border border-border bg-muted items-center justify-center overflow-hidden">
-                      <If when={item().thumbnail} else={<Icon name="file" size="lg" class="text-muted-foreground" />}>
-                        {() => <Image src={item().thumbnail ?? ""} class="w-full h-full object-cover" />}
-                      </If>
+                <If
+                  when={getQueueView() === "icons"}
+                  else={
+                    <QueueInfoList
+                      selectedId={() => selectedId()}
+                      onSelect={selectItem}
+                      onRemove={handleRemove}
+                    />
+                  }
+                >
+                  <QueueIconGrid selectedId={() => selectedId()} onSelect={selectItem} />
+                </If>
+              }
+            >
+              <Empty class="flex-1 border border-dashed border-border rounded-lg">
+                <EmptyHeader>
+                  <EmptyMedia>
+                    <Icon name="folder" size="lg" />
+                  </EmptyMedia>
+                  <EmptyTitle>队列里还没有视频</EmptyTitle>
+                  <EmptyDescription>
+                    添加视频文件，或扫描一个文件夹。文件名含处理标记且开启“跳过已处理”时，会自动跳过。
+                  </EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                  <View class="gap-3 items-center">
+                    <View class="flex-row items-center gap-2">
+                      <Button icon="plus" onPress={() => void addFilesFromDialog()}>
+                        添加视频
+                      </Button>
+                      <Button variant="outline" icon="folder" onPress={() => void addFolderFromDialog()}>
+                        添加文件夹
+                      </Button>
                     </View>
-                    <View class="flex-1 gap-2">
-                      <View class="flex-row items-center gap-2 flex-wrap">
-                        <Text class="font-medium text-foreground">{item().fileName}</Text>
-                        <Badge variant={statusInfo(item().status).tone}>{statusInfo(item().status).label}</Badge>
-                        <If when={item().preview}>
-                          <Badge variant="outline">仅预览</Badge>
-                        </If>
-                        <If when={item().status === "renamed"}>
-                          <Badge variant="success">已落盘</Badge>
-                        </If>
+                    <View class="flex-row items-center gap-2">
+                      <View class="flex-1">
+                        <Input
+                          value={manualPath()}
+                          onChange={({ value }) => manualPath.set(value)}
+                          onSubmit={() => void addManualPath()}
+                          placeholder="或粘贴视频/文件夹路径"
+                          accessibilityLabel="手动输入路径"
+                        />
                       </View>
-
-                      <View class="flex-row items-center gap-3 flex-wrap">
-                        <Text class="text-sm text-muted-foreground">{item().stage}</Text>
-                        <Text class="text-sm text-muted-foreground">时长 {formatDuration(item().duration)}</Text>
-                        <Text class="text-sm text-muted-foreground">体积 {formatBytes(item().sizeBytes)}</Text>
-                        <If when={item().creationTime}>
-                          <Text class="text-sm text-muted-foreground">{formatDateTime(item().creationTime)}</Text>
-                        </If>
-                      </View>
-
-                      <If when={isBusyStatus(item().status)}>
-                        <View class="gap-1">
-                          <Progress value={item().progress} accessibilityLabel={`处理进度 ${item().fileName}`} />
-                          <Text class="text-xs text-muted-foreground">{item().progress}%</Text>
-                        </View>
-                      </If>
-
-                      <If when={item().error}>
-                        <Alert variant="destructive" icon="octagon-x" role="none">
-                          <AlertDescription>{item().error}</AlertDescription>
-                        </Alert>
-                      </If>
-                      <If when={item().warning}>
-                        <Alert variant="warning" icon="triangle-alert" role="none">
-                          <AlertDescription>{item().warning}</AlertDescription>
-                        </Alert>
-                      </If>
-
-                      <If when={item().suggestion}>
-                        {(suggestion) => (
-                          <View class="gap-1">
-                            <Text class="text-sm text-foreground">建议标题：{suggestion().title}</Text>
-                            <Text class="text-sm text-muted-foreground">新文件名：{suggestion().proposedName}</Text>
-                            <If when={suggestion().plot}>
-                              <Text class="text-sm text-muted-foreground">{suggestion().plot}</Text>
-                            </If>
-                            <If when={suggestion().tags.length > 0}>
-                              <View class="flex-row flex-wrap gap-1 pt-1">
-                                <Each of={suggestion().tags} key={(tag) => tag}>
-                                  {(tag) => <Badge variant="secondary">{tag()}</Badge>}
-                                </Each>
-                              </View>
-                            </If>
-                          </View>
-                        )}
-                      </If>
-
-                      <If when={item().outputPath}>
-                        <Text class="text-sm text-foreground">输出文件：{item().outputPath}</Text>
-                      </If>
-                      <If when={item().status === "pendingApproval" && item().preview}>
-                        <Text class="text-sm text-muted-foreground">
-                          仅预览不会写入磁盘；关闭「仅预览」后点击「重新处理」即可编辑并提交。
-                        </Text>
-                      </If>
-
-                      <View class="flex-row items-center gap-2 flex-wrap pt-1">
-                        <If when={isBusyStatus(item().status)}>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            icon="x"
-                            onPress={() => void cancelItem(item().id)}
-                          >
-                            取消处理
-                          </Button>
-                        </If>
-                        <If when={item().status === "queued"}>
-                          <Button size="sm" icon="activity" onPress={() => void runItem(item().id)}>
-                            开始处理
-                          </Button>
-                        </If>
-                        <If when={item().status === "pendingApproval" && !item().preview}>
-                          <Button size="sm" icon="check" onPress={() => void approveItem(item().id)}>
-                            通过并更名
-                          </Button>
-                          <Button size="sm" variant="ghost" onPress={() => ignoreItem(item().id)}>
-                            忽略
-                          </Button>
-                        </If>
-                        <If when={item().status === "pendingApproval" && item().preview}>
-                          <Button
-                            size="sm"
-                            icon="activity"
-                            disabled={getPreviewOnly()}
-                            onPress={() => void reprocessItem(item().id)}
-                          >
-                            重新处理
-                          </Button>
-                          <Button size="sm" variant="ghost" onPress={() => ignoreItem(item().id)}>
-                            忽略
-                          </Button>
-                        </If>
-                        <If when={item().status === "failed" || item().status === "cancelled"}>
-                          <Button size="sm" icon="activity" onPress={() => void retryItem(item().id)}>
-                            重试
-                          </Button>
-                        </If>
-                        <If when={item().status === "ignored"}>
-                          <Button size="sm" variant="outline" onPress={() => requeueItem(item().id)}>
-                            重新排队
-                          </Button>
-                        </If>
-                        <If when={item().status === "renamed"}>
-                          <Button size="sm" variant="outline" icon="trash-2" onPress={() => void undoItem(item().id)}>
-                            撤销更名
-                          </Button>
-                          <If when={item().outputPath}>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              icon="folder"
-                              onPress={() => void openLocation(item().outputPath ?? "")}
-                            >
-                              打开位置
-                            </Button>
-                          </If>
-                        </If>
-                        <Button
-                          size="sm"
-                          variant={selectedId() === item().id ? "secondary" : "ghost"}
-                          icon="file"
-                          onPress={() => {
-                            selectedId.set(item().id);
-                            detailCollapsed.set(false);
-                          }}
-                        >
-                          详情
-                        </Button>
-                        <If when={!isBusyStatus(item().status)}>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            icon="trash-2"
-                            iconOnly
-                            accessibilityLabel={`移除 ${item().fileName}`}
-                            onPress={() => {
-                              const removed = removeItem(item().id);
-                              if (removed && selectedId() === item().id) selectedId.set(null);
-                            }}
-                          />
-                        </If>
-                      </View>
+                      <Button
+                        variant="outline"
+                        disabled={!manualPath().trim()}
+                        onPress={() => void addManualPath()}
+                      >
+                        添加路径
+                      </Button>
                     </View>
                   </View>
-                </View>
-              )}
-            </List>
-          </Card>
-        }
-      >
-        <Empty class="flex-1 border border-dashed border-border rounded-lg">
-          <EmptyHeader>
-            <EmptyMedia>
-              <Icon name="folder" size="lg" />
-            </EmptyMedia>
-            <EmptyTitle>队列里还没有视频</EmptyTitle>
-            <EmptyDescription>
-              添加视频文件，或扫描一个文件夹。文件名含处理标记且开启“跳过已处理”时，会自动跳过。
-            </EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <View class="gap-3 items-center">
-              <View class="flex-row items-center gap-2">
-                <Button icon="plus" onPress={() => void addFilesFromDialog()}>
-                  添加视频
-                </Button>
-                <Button variant="outline" icon="folder" onPress={() => void addFolderFromDialog()}>
-                  添加文件夹
-                </Button>
-              </View>
-              <View class="flex-row items-center gap-2">
-                <View class="flex-1">
-                  <Input
-                    value={manualPath()}
-                    onChange={({ value }) => manualPath.set(value)}
-                    onSubmit={() => void addManualPath()}
-                    placeholder="或粘贴视频/文件夹路径"
-                    accessibilityLabel="手动输入路径"
-                  />
-                </View>
-                <Button
-                  variant="outline"
-                  disabled={!manualPath().trim()}
-                  onPress={() => void addManualPath()}
-                >
-                  添加路径
-                </Button>
-              </View>
-            </View>
-          </EmptyContent>
-        </Empty>
-      </If>
+                </EmptyContent>
+              </Empty>
+            </If>
           </View>
         </ResizablePanel>
         <ResizablePanel
@@ -493,7 +355,13 @@ export function Tasks() {
               when={detailCollapsed()}
               else={
                 <Each of={selectedId() ? [selectedId()!] : []} key={(id) => id}>
-                  {(id) => <TaskDetailPanel id={id()} onCollapse={() => detailCollapsed.set(true)} />}
+                  {(id) => (
+                    <TaskDetailPanel
+                      id={id()}
+                      onCollapse={() => detailCollapsed.set(true)}
+                      onRemoved={() => selectedId.set(null)}
+                    />
+                  )}
                 </Each>
               }
             >

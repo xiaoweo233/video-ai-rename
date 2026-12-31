@@ -24,7 +24,7 @@
 - 根：`App.tsx` → `<Window id="main" title="videoAIrename" defaultSize={{width:1280,height:820}} minSize={{width:960,height:640}}>` → 左侧 `Tree` 导航栏 + 右侧内容面板，`Toaster` 挂在根部（右下角）；`Menu.setApplicationMenu` 提供文件/编辑/视图/窗口菜单；`setTranslator` 把 `nsh-ui` 内置词（加载中、关闭、月份、无匹配项等）翻译为中文。
 - 左侧导航使用官方 `Tree`：顶层为「任务」「设置」「日志」；「设置」是 folder，展开后包含「AI 接口」「命名与提示词」「语音转写」「模型与引擎」子项。`Tree` 受控 `expanded`/`selected`，`renderItem` 绘制图标、标签与任务/日志计数；设置页当前分区由 store 的 `settingsSection` 持有，选中树子项即切换设置页内容，设置页不再内置第二套 Tabs。初始只显示三个顶层项，点击「设置」会展开并进入设置页，随后自动高亮当前分区子项。侧栏折叠为 `w-14` 图标栏时使用 `Button` 图标入口（任务/设置/日志）并提供完整 `accessibilityLabel`，展开后恢复 `Tree` 与之前的分组展开状态。
 - 导航（`Tree` 侧栏）：
-  - `tasks` 任务：页头单行工具栏（`PageHeader` 的 actions 自动换行）依次为添加视频、添加文件夹、开始全部、批量通过（N）、取消全部、清空队列与三点菜单；「仅预览（不落盘）」仅存在于三点菜单的 `DropdownMenuCheckboxItem` 中，未开启时按钮为描边，开启后按钮变 secondary 且页头说明追加「仅预览（不落盘）」。任务内容区用 `ResizablePanelGroup` 分为左侧队列与右侧详情侧栏：右侧 `ResizablePanel` 固定宽度（默认 330，可拖动 260–560），折叠为 44 的窄栏并提供「展开详情栏」按钮；点击条目「详情」选中该条目并展开侧栏，选中条目的「详情」按钮呈 secondary；无选中时侧栏显示 `Empty` 占位。
+  - `tasks` 任务：页头单行工具栏（`PageHeader` 的 actions 自动换行）依次为添加视频、添加文件夹、开始全部、批量通过（N）、取消全部、清空队列与三点菜单；「仅预览（不落盘）」仅存在于三点菜单的 `DropdownMenuCheckboxItem` 中，未开启时按钮为描边，开启后按钮变 secondary 且页头说明追加「仅预览（不落盘）」。任务内容区用 `ResizablePanelGroup` 分为左侧队列与右侧详情侧栏：队列上方有一行项目计数与视图切换 `DropdownMenu`（`DropdownMenuRadioGroup` 选项「图标」/「信息列表」，触发器显示当前视图，默认信息列表），视图选择由 store 持有；「信息列表」为原有的富信息行（缩略图、元数据、建议、进度、行内操作），「图标」为 Explorer 风格缩略图网格——按主区 `onLayout` 宽度计算列数与卡片宽度，用 `List` 按行虚拟化、行内 `Each` 渲染卡片，卡片显示缩略图/文件名/状态/进度/建议名，点击卡片选中条目并展开右侧详情栏（详情栏操作条覆盖开始/取消/重试/重新处理/撤销/忽略/移除等状态操作，保证图标视图下功能完整）。右侧 `ResizablePanel` 固定宽度（默认 330，可拖动 260–560），折叠为 44 的窄栏并提供「展开详情栏」按钮；点击条目「详情」选中该条目并展开侧栏，选中条目的「详情」按钮呈 secondary；无选中时侧栏显示 `Empty` 占位。
   - `settings` 设置（含树子项 `settings/api|naming|transcribe|resources`）：AI 接口、命名与提示词、转写、模型与引擎；未保存时页头显示「未保存」`Badge`，API 地址非法时用 `FieldError` 内联提示。
   - `logs` 日志：虚拟化日志列表、级别 `Select` 过滤、导出、清空；内存保留最近 5000 条。
 - 页面只做组合，基础控件全部来自 `nsh-ui`：`Button`、`Badge`、`Card`、`Input`、`Textarea`、`Field`/`FieldError`、`Select`、`Combobox`、`NumberInput`、`Switch`、`Tree`、`Dialog`、`AlertDialog`、`DropdownMenu`/`DropdownMenuCheckboxItem`、`ResizablePanelGroup`/`ResizablePanel`、`Progress`、`Alert`、`Empty`、`Item`、`ScrollArea`、`DescriptionList`、`Toaster/toast`。不自行实现按钮、输入框、下拉框或弹窗。
@@ -73,6 +73,7 @@
   - `ResizablePanel` 拖动手柄 —— 真实 Windows 截图中可见分隔线与可拖区域；本轮未自动化拖动宽度测试（手柄行为由 `nsh-ui` 提供）。
   - `Select` 弹层与选择 —— 设置预设 Select、日志级别 Select 测试（过滤列表并出现空筛选态）。
   - `DropdownMenuCheckboxItem` —— App 测试打开三点菜单切换仅预览并验证页头说明变化。
+  - 队列视图切换（`DropdownMenuRadioGroup`）—— 视图菜单提供「图标」/「信息列表」并保持单选；图标网格与信息列表共用队列与右侧详情数据，网格按 `onLayout` 宽度重排。
   - `AlertDialog` —— App 测试确认清空日志、恢复默认确认弹窗。
   - `Progress` —— 真实 TinyASR 转写 E2E 期间显示阶段进度；下载行具备进度条与取消。
   - `Toast` —— App/E2E 测试确认保存、导入、下载、错误等提示出现；详情栏操作条上移到标题下方，避免与右下角 Toast 重叠。

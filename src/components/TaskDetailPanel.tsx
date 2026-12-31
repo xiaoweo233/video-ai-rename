@@ -1,6 +1,7 @@
 // Inline detail sidebar for the selected queue item, composed from official nsh-ui parts.
 
 import { Clipboard, computed, Image, signal, Text, View } from "nsh";
+import { revealPath } from "nsh/desktop";
 import {
   Alert,
   AlertDescription,
@@ -25,9 +26,20 @@ import {
   Textarea,
   toast,
 } from "nsh-ui";
-import { getItem } from "../store";
-import { approveItem, editSuggestion } from "../lib/pipeline";
-import { formatBytes, formatDateTime, formatDuration, statusInfo } from "../lib/format";
+import { getItem, getPreviewOnly } from "../store";
+import {
+  approveItem,
+  cancelItem,
+  editSuggestion,
+  ignoreItem,
+  removeItem,
+  reprocessItem,
+  requeueItem,
+  retryItem,
+  runItem,
+  undoItem,
+} from "../lib/pipeline";
+import { formatBytes, formatDateTime, formatDuration, isBusyStatus, statusInfo } from "../lib/format";
 
 function DetailHeader(props: { subtitle?: string; onCollapse: () => void }) {
   return (
@@ -69,7 +81,7 @@ export function TaskDetailPlaceholder(props: { onCollapse: () => void }) {
   );
 }
 
-export function TaskDetailPanel(props: { id: string; onCollapse: () => void }) {
+export function TaskDetailPanel(props: { id: string; onCollapse: () => void; onRemoved?: () => void }) {
   const initial = getItem(props.id);
   const titleDraft = signal(initial?.suggestion?.title ?? "");
   const plotDraft = signal(initial?.suggestion?.plot ?? "");
@@ -107,24 +119,104 @@ export function TaskDetailPanel(props: { id: string; onCollapse: () => void }) {
       toast("复制失败", { description: error instanceof Error ? error.message : String(error), kind: "error" });
     }
   };
+  const openLocation = async (path: string) => {
+    try {
+      await revealPath(path);
+    } catch (error) {
+      toast("无法打开文件位置", {
+        description: error instanceof Error ? error.message : String(error),
+        kind: "error",
+      });
+    }
+  };
 
   return (
     <View class="flex-1 min-h-0 flex-col bg-card">
       <DetailHeader subtitle={item()?.fileName ?? ""} onCollapse={props.onCollapse} />
-      <If when={editable()}>
-        <View class="flex-row items-center justify-end gap-2 border-b border-border px-4 py-2 shrink-0">
-          <Button size="sm" variant="outline" loading={saving()} onPress={() => void save()}>
-            保存修改
-          </Button>
-          <Button
-            size="sm"
-            icon="check"
-            loading={approving()}
-            accessibilityLabel="详情通过并更名"
-            onPress={() => void approve()}
-          >
-            通过并更名
-          </Button>
+      <If when={item()}>
+        <View class="flex-row items-center justify-end gap-2 flex-wrap border-b border-border px-4 py-2 shrink-0">
+          <If when={isBusyStatus(item()?.status ?? "queued")}>
+            <Button
+              size="sm"
+              variant="outline"
+              icon="x"
+              onPress={() => void cancelItem(props.id)}
+            >
+              取消处理
+            </Button>
+          </If>
+          <If when={item()?.status === "queued"}>
+            <Button size="sm" icon="activity" onPress={() => void runItem(props.id)}>
+              开始处理
+            </Button>
+          </If>
+          <If when={editable()}>
+            <Button size="sm" variant="outline" loading={saving()} onPress={() => void save()}>
+              保存修改
+            </Button>
+            <Button
+              size="sm"
+              icon="check"
+              loading={approving()}
+              accessibilityLabel="详情通过并更名"
+              onPress={() => void approve()}
+            >
+              通过并更名
+            </Button>
+            <Button size="sm" variant="ghost" onPress={() => ignoreItem(props.id)}>
+              忽略
+            </Button>
+          </If>
+          <If when={item()?.status === "pendingApproval" && item()?.preview}>
+            <Button
+              size="sm"
+              icon="activity"
+              disabled={getPreviewOnly()}
+              onPress={() => void reprocessItem(props.id)}
+            >
+              重新处理
+            </Button>
+            <Button size="sm" variant="ghost" onPress={() => ignoreItem(props.id)}>
+              忽略
+            </Button>
+          </If>
+          <If when={item()?.status === "failed" || item()?.status === "cancelled"}>
+            <Button size="sm" icon="activity" onPress={() => void retryItem(props.id)}>
+              重试
+            </Button>
+          </If>
+          <If when={item()?.status === "ignored"}>
+            <Button size="sm" variant="outline" onPress={() => requeueItem(props.id)}>
+              重新排队
+            </Button>
+          </If>
+          <If when={item()?.status === "renamed"}>
+            <Button size="sm" variant="outline" icon="trash-2" onPress={() => void undoItem(props.id)}>
+              撤销更名
+            </Button>
+            <If when={item()?.outputPath}>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon="folder"
+                onPress={() => void openLocation(item()?.outputPath ?? "")}
+              >
+                打开位置
+              </Button>
+            </If>
+          </If>
+          <If when={item() && !isBusyStatus(item()!.status)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon="trash-2"
+              iconOnly
+              accessibilityLabel={`移除 ${item()?.fileName ?? ""}`}
+              onPress={() => {
+                if (removeItem(props.id)) props.onRemoved?.();
+              }}
+            />
+          </If>
         </View>
       </If>
       <If

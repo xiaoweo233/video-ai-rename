@@ -2,6 +2,7 @@
 
 export type PageKey = "tasks" | "settings" | "logs";
 export type SectionKey = "api" | "naming" | "transcribe" | "resources";
+export type QueueViewMode = "icons" | "list";
 
 export interface PromptPreset {
   name: string;
