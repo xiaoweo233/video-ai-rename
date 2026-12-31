@@ -1,8 +1,9 @@
 // Shared data shapes between the TSX screens and the native JSON routes.
 
 export type PageKey = "tasks" | "settings" | "logs" | "about";
-export type SectionKey = "api" | "naming" | "transcribe" | "resources";
+export type SectionKey = "appearance" | "api" | "naming" | "transcribe" | "resources";
 export type QueueViewMode = "icons" | "list";
+export type AppearanceMode = "system" | "light" | "dark";
 
 export interface PromptPreset {
   name: string;
@@ -11,6 +12,9 @@ export interface PromptPreset {
 }
 
 export interface Settings {
+  appearanceMode: AppearanceMode;
+  themeId: string;
+  customThemeJson: string;
   baseUrl: string;
   model: string;
   apiKey: string;

@@ -1,6 +1,6 @@
 // Settings page: API, naming/prompts, transcription engines and resource downloads.
 
-import { computed, signal, Text, View } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import {
   Alert,
   AlertDescription,
@@ -39,6 +39,14 @@ import {
 import { PageHeader } from "../components/PageHeader";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { HintTooltip } from "../components/HintTooltip";
+import { AppearanceSettings } from "../components/AppearanceSettings";
+import {
+  applyAppearanceSettings,
+  applySavedAppearance,
+  CUSTOM_THEME_ID,
+  parseCustomTheme,
+  type AppearanceSelection,
+} from "../lib/theme";
 import {
   addLog,
   getBoot,
@@ -222,6 +230,27 @@ export function Settings() {
   const dirty = computed(
     () => JSON.stringify(stableValue(draft())) !== JSON.stringify(stableValue(saved())),
   );
+  const appearanceError = signal("");
+  const appearanceSignature = computed(
+    () => {
+      const current = draft();
+      return JSON.stringify({
+        appearanceMode: current.appearanceMode,
+        themeId: current.themeId,
+        customThemeJson: current.customThemeJson,
+      });
+    },
+    { equals: (previous, next) => previous === next },
+  );
+  // Preview appearance changes immediately; leaving Settings restores the saved appearance.
+  effect(() => {
+    const selection = JSON.parse(appearanceSignature()) as AppearanceSelection;
+    const result = applyAppearanceSettings(selection);
+    appearanceError.set(result.ok ? "" : result.error ?? "主题无法应用");
+    return () => {
+      applySavedAppearance(saved());
+    };
+  });
 
   const packOptions = computed(() => {
     const catalog = getCatalog();
@@ -267,11 +296,23 @@ export function Settings() {
   const modelComboOptions = computed(() => modelOptions().map((id) => ({ value: id, title: id })));
 
   const save = async () => {
+    if (draft().themeId === CUSTOM_THEME_ID) {
+      try {
+        parseCustomTheme(draft().customThemeJson);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        appearanceError.set(message);
+        toast("无法保存设置", { description: `自定义主题无效：${message}`, kind: "error" });
+        return;
+      }
+    }
     saving.set(true);
     try {
       const env = await saveSettingsDraft(draft());
       if (env) {
         draft.set(cloneSettings(env.settings));
+        const applied = applyAppearanceSettings(env.settings);
+        appearanceError.set(applied.ok ? "" : applied.error ?? "主题无法应用");
         selectedPreset.set(null);
         const ids = new Set(modelOptions());
         if (env.settings.model) ids.add(env.settings.model);
@@ -393,6 +434,10 @@ export function Settings() {
             {getBoot().error} 可直接填写并保存设置覆盖，或点击“恢复默认”。
           </AlertDescription>
         </Alert>
+      </If>
+
+      <If when={section() === "appearance"}>
+        <AppearanceSettings draft={draft} patch={patch} error={appearanceError} />
       </If>
 
       <If when={section() === "api"}>

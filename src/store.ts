@@ -15,9 +15,13 @@ import type {
   SpeechCatalog,
 } from "./types";
 import { configLoad, resourcesStatus, speechCatalog } from "./lib/native";
+import { applySavedAppearance } from "./lib/theme";
 
 export function fallbackSettings(): Settings {
   return {
+    appearanceMode: "system",
+    themeId: "default",
+    customThemeJson: "",
     baseUrl: "http://127.0.0.1:3425/v1",
     model: "qwen3.8-27b",
     apiKey: "",
@@ -165,6 +169,8 @@ export function setDownloadState(kind: string, state: DownloadState): void {
 export function applyConfig(env: ConfigEnvelope): void {
   settingsSignal.set(env.settings);
   configPathSignal.set(env.path);
+  const theme = applySavedAppearance(env.settings);
+  if (!theme.ok) addLog("WARN", `外观设置已回退到默认主题：${theme.error ?? "主题无法应用"}`);
 }
 
 export async function refreshResources(settings?: Settings): Promise<ResourceStatus | null> {
@@ -203,6 +209,8 @@ export function bootstrap(): void {
       settingsSignal.set(settings);
       addLog("ERROR", `加载配置失败：${loadError}`);
     }
+    const theme = applySavedAppearance(settings);
+    if (!theme.ok) addLog("WARN", `外观设置已回退到默认主题：${theme.error ?? "主题无法应用"}`);
     bootSignal.set({ ready: true, error: loadError });
     await refreshResources(settings);
   })();

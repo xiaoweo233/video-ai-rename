@@ -10,6 +10,23 @@ pub fn default_whisper_args() -> String {
     "-mc 0".to_string()
 }
 
+pub const MAX_CUSTOM_THEME_BYTES: usize = 64 * 1024;
+
+fn default_appearance_mode() -> String {
+    "system".into()
+}
+
+fn default_theme_id() -> String {
+    "default".into()
+}
+
+fn valid_theme_id(id: &str) -> bool {
+    matches!(
+        id,
+        "default" | "custom" | "b1NFH" | "b16C9" | "b2CI" | "b1fS4" | "b4sb" | "bdXi" | "bqDF"
+    )
+}
+
 pub fn default_whisper_vad_args() -> String {
     "--vad --vad-model \"%VAD_MODEL%\" --vad-min-speech-duration-ms 250 --vad-min-silence-duration-ms 500 --vad-max-speech-duration-s 30 --vad-speech-pad-ms 200 --vad-threshold 0.1".to_string()
 }
@@ -37,6 +54,12 @@ pub struct Settings {
     pub enable_srt: bool,
     pub enable_whisper: bool,
     pub auto_approve: bool,
+    #[serde(default = "default_appearance_mode")]
+    pub appearance_mode: String,
+    #[serde(default = "default_theme_id")]
+    pub theme_id: String,
+    #[serde(default)]
+    pub custom_theme_json: String,
     #[serde(default)]
     pub transcribe_workers: usize,
     pub transcribe_engine_path: String,
@@ -115,6 +138,9 @@ JSON 结构如下（请严格按此顺序输出）：
             enable_srt: true,
             enable_whisper: true,
             auto_approve: false,
+            appearance_mode: default_appearance_mode(),
+            theme_id: default_theme_id(),
+            custom_theme_json: String::new(),
             transcribe_workers: 0,
             transcribe_engine_path: String::new(),
             transcribe_model_path: String::new(),
@@ -155,6 +181,23 @@ impl Settings {
         }
         if self.tinyasr_language.trim().is_empty() {
             self.tinyasr_language = "auto".into();
+        }
+        let appearance = self.appearance_mode.trim().to_ascii_lowercase();
+        self.appearance_mode = match appearance.as_str() {
+            "system" | "light" | "dark" => appearance,
+            _ => default_appearance_mode(),
+        };
+        let theme = self.theme_id.trim();
+        self.theme_id = if valid_theme_id(theme) {
+            theme.to_string()
+        } else {
+            default_theme_id()
+        };
+        if self.theme_id == "custom" && self.custom_theme_json.trim().is_empty() {
+            self.theme_id = default_theme_id();
+        }
+        if self.custom_theme_json.trim().is_empty() {
+            self.custom_theme_json.clear();
         }
     }
 }
@@ -252,6 +295,22 @@ pub fn validate_settings(settings: &Settings) -> Result<(), String> {
     }
     if settings.processed_marker.chars().count() > 64 {
         return Err("处理标记不能超过 64 字".into());
+    }
+    if !matches!(settings.appearance_mode.trim(), "system" | "light" | "dark") {
+        return Err("外观模式无效".into());
+    }
+    if !valid_theme_id(settings.theme_id.trim()) {
+        return Err("主题预设无效".into());
+    }
+    if settings.custom_theme_json.len() > MAX_CUSTOM_THEME_BYTES {
+        return Err("自定义主题不能超过 64 KB".into());
+    }
+    if settings.theme_id == "custom" {
+        let parsed: serde_json::Value = serde_json::from_str(&settings.custom_theme_json)
+            .map_err(|_| "自定义主题不是有效的 JSON".to_string())?;
+        if !parsed.get("cssVars").is_some_and(|value| value.is_object()) {
+            return Err("自定义主题必须包含 cssVars 对象".into());
+        }
     }
     Ok(())
 }

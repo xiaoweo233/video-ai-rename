@@ -12,6 +12,7 @@
 - **AI 分析**：`/models` 拉取模型、`/chat/completions` 多帧 + 语音参考分析、宽松 JSON 解析与尾逗号修复、重试/超时/取消。
 - **命名与文件安全**：与原型一致的命名清理规则和 `AI_RENAMED` 标记；不覆盖同名文件（自动编号）；NFO/SRT 先写暂存，失败回滚；撤销校验文件身份。
 - **设置与日志**：AI 接口、命名与提示词预设、语音转写、模型与引擎/依赖检测与下载；日志级别过滤、导出、清空（内存保留最近 5000 条）。
+- **外观与主题**：设置「外观」页支持跟随系统/浅色/深色、7 套来自 nsh-ui Theme Studio 的预设主题（Neutral、NSH、Longbridge、Violet、Blue、Paper、Mono），以及导入/粘贴/编辑自定义主题 JSON；调整时实时预览，保存设置后持久化到 `settings.json`，未保存离开自动恢复。
 - **桌面集成**：应用菜单（文件/编辑/视图/窗口）、中文库文案翻译（`setTranslator`）、明暗主题跟随系统；左侧边栏「关于」页展示作者 [xiaoweo233](https://github.com/xiaoweo233)、仓库地址 <https://github.com/xiaoweo233/video-ai-rename>、MIT 协议与第三方致谢。
 
 **不包含** SenseVoice / `transcribe.cpp` / `transcribe-cli` 的代码、资源、下载地址、设置项或界面入口。旧配置里的 `sensevoice` / `openai-whisper` 引擎值会安全归一为 `auto`。
@@ -20,7 +21,7 @@
 
 ```text
 video-AI-rename/
-├─ nsh.json                         NSH 清单：应用名/版本 0.0.1、依赖（nsh-ui 0.2.1、本地 nshm）与 capabilities
+├─ nsh.json                         NSH 清单：应用名/版本 0.0.2、依赖（nsh-ui 0.2.1、本地 nshm）与 capabilities
 ├─ nsh.lock                         NSH 依赖锁定文件
 ├─ tsconfig.json / .gitignore        TypeScript 配置与忽略规则（.nsh/、target/ 等）
 ├─ App.tsx                          应用壳：Window、可折叠 Tree 侧边栏、关于入口与版本号、应用菜单、路由页面、Toaster、中文翻译
@@ -36,6 +37,7 @@ video-AI-rename/
 │  ├─ store.ts                      全局信号与操作函数：配置、队列、日志、资源状态、页面/侧栏状态
 │  ├─ lib/
 │  │  ├─ native.ts                  Native.request(route, body) 的强类型封装，TSX 只通过它调用 Rust 扩展
+│  │  ├─ theme.ts                   运行时主题：7 套预设/默认主题/自定义 JSON 解析校验、setTheme 与 setColorScheme 应用
 │  │  ├─ ai.ts / ai.test.tsx        OpenAI 兼容接口：测试连接、拉取模型、多帧+转写分析、宽松 JSON 解析、重试/取消
 │  │  ├─ import.ts                  用 fs/promises 扫描视频文件与文件夹（递归、限制数量、去重）
 │  │  ├─ pipeline.ts                队列流水线：转写→抽帧→AI 分析→审批/更名/撤销、资源下载等用户动作
@@ -44,15 +46,18 @@ video-AI-rename/
 │  │  └─ rules.ts / rules.test.tsx  审批前置规则：提交阻塞条件、批量通过过滤等纯函数
 │  ├─ screens/
 │  │  ├─ Tasks.tsx                  任务页：顶栏操作行、图标/信息列表视图切换、导入与右侧详情栏
-│  │  ├─ Settings.tsx               设置页：AI 接口、命名与提示词、语音转写、模型与引擎四个分区
+│  │  ├─ Settings.tsx               设置页：外观、AI 接口、命名与提示词、语音转写、模型与引擎五个分区
 │  │  ├─ Logs.tsx                   日志页：虚拟化列表、级别过滤、导出/清空
 │  │  └─ About.tsx                  关于页：作者 xiaoweo233、仓库地址、MIT 协议、第三方致谢与复制/打开按钮
 │  └─ components/
+│     ├─ AppearanceSettings.tsx     外观页：深浅模式、主题预设预览卡片、自定义主题导入/编辑/复制
 │     ├─ PageHeader.tsx             统一页面标题与右侧操作区
+│     ├─ HintTooltip.tsx            功能说明悬停提示（官方 Tooltip 封装）
 │     ├─ ConfirmDialog.tsx          基于官方 AlertDialog 的确认弹窗
 │     ├─ TaskDetailPanel.tsx        右侧可折叠详情栏：编辑标题/简介/标签、审批、查看转写与媒体信息、复制路径
 │     ├─ QueueInfoList.tsx          队列信息列表视图：缩略图、媒体元数据、命名建议与行内操作
 │     └─ QueueIconGrid.tsx          队列图标视图：按宽度自适应分列的虚拟化缩略图网格
+├─ src/themes/presets.ts            由 Theme Studio look 生成的 7 套主题 token（含深浅色与中性基线补齐）
 └─ ext/
    ├─ videoairename-native/         本地 Rust 扩展（nshm），见下方说明
    │  ├─ Cargo.toml                 扩展清单：nsh-core 0.12.0、tinyasr 路径依赖、serde/reqwest/flate2/zip/tokio 等

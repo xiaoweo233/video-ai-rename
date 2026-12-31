@@ -93,7 +93,7 @@ const ZH_LABELS: Partial<Record<Label, string>> = {
 };
 setTranslator((key: Label) => ZH_LABELS[key] ?? null);
 
-const SETTINGS_SECTIONS: SectionKey[] = ["api", "naming", "transcribe", "resources"];
+const SETTINGS_SECTIONS: SectionKey[] = ["appearance", "api", "naming", "transcribe", "resources"];
 
 const NAV_TREE: TreeItem[] = [
   { id: "tasks", label: "任务" },
@@ -101,6 +101,7 @@ const NAV_TREE: TreeItem[] = [
     id: "settings",
     label: "设置",
     children: [
+      { id: "settings/appearance", label: "外观" },
       { id: "settings/api", label: "AI 接口" },
       { id: "settings/naming", label: "命名与提示词" },
       { id: "settings/transcribe", label: "语音转写" },
@@ -365,7 +366,7 @@ function App() {
                     : "px-2 text-xs text-muted-foreground"
                 }
               >
-                {sidebarCollapsed() ? "0.0.1" : "版本 0.0.1"}
+                {sidebarCollapsed() ? "0.0.2" : "版本 0.0.2"}
               </Text>
             </View>
           </View>
