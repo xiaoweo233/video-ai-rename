@@ -7,6 +7,7 @@ import { Menu, Window } from "nsh/desktop";
 import { Tasks } from "./src/screens/Tasks";
 import { Settings } from "./src/screens/Settings";
 import { Logs } from "./src/screens/Logs";
+import { About } from "./src/screens/About";
 import {
   bootstrap,
   getBoot,
@@ -112,6 +113,7 @@ const NAV_TREE: TreeItem[] = [
 function navIcon(id: string): IconName {
   if (id === "tasks") return "activity";
   if (id === "logs") return "file";
+  if (id === "about") return "info";
   return "settings";
 }
 
@@ -170,6 +172,7 @@ function installApplicationMenu(): void {
         { label: "任务", shortcut: "mod+1", onSelect: () => setPage("tasks") },
         { label: "设置", shortcut: "mod+2", onSelect: () => setPage("settings") },
         { label: "日志", shortcut: "mod+3", onSelect: () => setPage("logs") },
+        { label: "关于", shortcut: "mod+4", onSelect: () => setPage("about") },
         { type: "separator" },
         { role: "toggleFullScreen", label: "切换全屏" },
       ],
@@ -198,12 +201,13 @@ function App() {
   const logCount = () => getLogs().length;
   const treeSelected = () => {
     const page = getPage();
-    if (page !== "settings") return page;
+    if (page === "tasks" || page === "logs") return page;
+    if (page !== "settings") return null;
     if (sidebarCollapsed() || !treeExpanded().includes("settings")) return "settings";
     return `settings/${getSettingsSection()}`;
   };
   const selectNav = (id: string) => {
-    if (id === "tasks" || id === "logs") {
+    if (id === "tasks" || id === "logs" || id === "about") {
       setPage(id);
       return;
     }
@@ -323,9 +327,49 @@ function App() {
                 />
               </View>
             </If>
+            <View
+              class={
+                sidebarCollapsed()
+                  ? "border-t border-border p-2 items-center shrink-0"
+                  : "border-t border-border p-2 shrink-0"
+              }
+            >
+              <If
+                when={sidebarCollapsed()}
+                else={
+                  <Button
+                    size="sm"
+                    variant={getPage() === "about" ? "secondary" : "ghost"}
+                    icon="info"
+                    accessibilityLabel="关于"
+                    onPress={() => setPage("about")}
+                    class="w-full justify-start"
+                  >
+                    关于
+                  </Button>
+                }
+              >
+                <Button
+                  size="sm"
+                  variant={getPage() === "about" ? "secondary" : "ghost"}
+                  icon="info"
+                  iconOnly
+                  accessibilityLabel="关于"
+                  onPress={() => setPage("about")}
+                />
+              </If>
+            </View>
           </View>
           <View class="flex-1 min-w-0">
-            {getPage() === "tasks" ? <Tasks /> : getPage() === "settings" ? <Settings /> : <Logs />}
+            {getPage() === "tasks" ? (
+              <Tasks />
+            ) : getPage() === "settings" ? (
+              <Settings />
+            ) : getPage() === "logs" ? (
+              <Logs />
+            ) : (
+              <About />
+            )}
           </View>
         </View>
       </If>

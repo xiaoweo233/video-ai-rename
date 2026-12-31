@@ -1,6 +1,6 @@
 // Shared data shapes between the TSX screens and the native JSON routes.
 
-export type PageKey = "tasks" | "settings" | "logs";
+export type PageKey = "tasks" | "settings" | "logs" | "about";
 export type SectionKey = "api" | "naming" | "transcribe" | "resources";
 export type QueueViewMode = "icons" | "list";
 

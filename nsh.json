@@ -18,6 +18,9 @@
     },
     "picker": true,
     "clipboard": true,
+    "openUrl": {
+      "schemes": ["https"]
+    },
     "application": true,
     "windows": true
   }

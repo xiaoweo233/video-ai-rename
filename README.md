@@ -12,7 +12,7 @@
 - **AI 分析**：`/models` 拉取模型、`/chat/completions` 多帧 + 语音参考分析、宽松 JSON 解析与尾逗号修复、重试/超时/取消。
 - **命名与文件安全**：与原型一致的命名清理规则和 `AI_RENAMED` 标记；不覆盖同名文件（自动编号）；NFO/SRT 先写暂存，失败回滚；撤销校验文件身份。
 - **设置与日志**：AI 接口、命名与提示词预设、语音转写、模型与引擎/依赖检测与下载；日志级别过滤、导出、清空（内存保留最近 5000 条）。
-- **桌面集成**：应用菜单（文件/编辑/视图/窗口）、中文库文案翻译（`setTranslator`）、明暗主题跟随系统。
+- **桌面集成**：应用菜单（文件/编辑/视图/窗口）、中文库文案翻译（`setTranslator`）、明暗主题跟随系统；左侧边栏「关于」页展示作者 [xiaoweo233](https://github.com/xiaoweo233)、仓库地址 <https://github.com/xiaoweo233/video-ai-rename>、MIT 协议与第三方致谢。
 
 **不包含** SenseVoice / `transcribe.cpp` / `transcribe-cli` 的代码、资源、下载地址、设置项或界面入口。旧配置里的 `sensevoice` / `openai-whisper` 引擎值会安全归一为 `auto`。
 
@@ -26,7 +26,7 @@ test-fixtures/               测试用 4 字节占位视频（layout-check.mp4�
 src/
   types.ts / store.ts        类型与全局信号（配置、队列、日志、资源、下载、页面）
   lib/                       native 封装、AI 请求、导入、流水线、取消、格式化、审批规则
-  screens/Tasks|Settings|Logs.tsx
+  screens/Tasks|Settings|Logs|About.tsx
   components/                页面标题、确认弹窗、详情侧栏（仅业务组合）
 ext/videoairename-native/    薄 Rust 扩展：JSON 路由 Native.request(route, body)
   src/{config,naming,tools,media,rename,resources,jobs,dto,lib}.rs
@@ -91,3 +91,9 @@ nsh test
 ## 第三方
 
 见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+## 许可证
+
+本项目源代码基于 [MIT License](LICENSE) 发布。
+
+作者：xiaoweo233 · 项目地址：<https://github.com/xiaoweo233/video-ai-rename>
