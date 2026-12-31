@@ -16,25 +16,74 @@
 
 **不包含** SenseVoice / `transcribe.cpp` / `transcribe-cli` 的代码、资源、下载地址、设置项或界面入口。旧配置里的 `sensevoice` / `openai-whisper` 引擎值会安全归一为 `auto`。
 
-## 目录
+## 目录结构
 
+```text
+video-AI-rename/
+├─ nsh.json                         NSH 清单：应用名/版本 0.0.1、依赖（nsh-ui 0.2.1、本地 nshm）与 capabilities
+├─ nsh.lock                         NSH 依赖锁定文件
+├─ tsconfig.json / .gitignore        TypeScript 配置与忽略规则（.nsh/、target/ 等）
+├─ App.tsx                          应用壳：Window、可折叠 Tree 侧边栏、关于入口与版本号、应用菜单、路由页面、Toaster、中文翻译
+├─ App.test.tsx                     无界面 UI 流程测试（10 项）
+├─ README.md                        项目说明（本文件）
+├─ DESIGN.md                        设计系统、主题 token、动效清单与收尾验证记录
+├─ THIRD-PARTY-NOTICES.md           第三方组件与许可说明
+├─ LICENSE                          MIT 许可证
+├─ test-fixtures/
+│  └─ layout-check.mp4              测试用 4 字节占位视频（不参与运行）
+├─ src/
+│  ├─ types.ts                      TSX 与原生路由共享的数据类型：PageKey、设置、队列项、媒体信息、依赖状态等
+│  ├─ store.ts                      全局信号与操作函数：配置、队列、日志、资源状态、页面/侧栏状态
+│  ├─ lib/
+│  │  ├─ native.ts                  Native.request(route, body) 的强类型封装，TSX 只通过它调用 Rust 扩展
+│  │  ├─ ai.ts / ai.test.tsx        OpenAI 兼容接口：测试连接、拉取模型、多帧+转写分析、宽松 JSON 解析、重试/取消
+│  │  ├─ import.ts                  用 fs/promises 扫描视频文件与文件夹（递归、限制数量、去重）
+│  │  ├─ pipeline.ts                队列流水线：转写→抽帧→AI 分析→审批/更名/撤销、资源下载等用户动作
+│  │  ├─ cancel.ts                  协作式取消令牌（AI fetch、定时器、原生转写共用）
+│  │  ├─ format.ts                  页面展示格式化（状态徽标、时长、提示文案等）
+│  │  └─ rules.ts / rules.test.tsx  审批前置规则：提交阻塞条件、批量通过过滤等纯函数
+│  ├─ screens/
+│  │  ├─ Tasks.tsx                  任务页：顶栏操作行、图标/信息列表视图切换、导入与右侧详情栏
+│  │  ├─ Settings.tsx               设置页：AI 接口、命名与提示词、语音转写、模型与引擎四个分区
+│  │  ├─ Logs.tsx                   日志页：虚拟化列表、级别过滤、导出/清空
+│  │  └─ About.tsx                  关于页：作者 xiaoweo233、仓库地址、MIT 协议、第三方致谢与复制/打开按钮
+│  └─ components/
+│     ├─ PageHeader.tsx             统一页面标题与右侧操作区
+│     ├─ ConfirmDialog.tsx          基于官方 AlertDialog 的确认弹窗
+│     ├─ TaskDetailPanel.tsx        右侧可折叠详情栏：编辑标题/简介/标签、审批、查看转写与媒体信息、复制路径
+│     ├─ QueueInfoList.tsx          队列信息列表视图：缩略图、媒体元数据、命名建议与行内操作
+│     └─ QueueIconGrid.tsx          队列图标视图：按宽度自适应分列的虚拟化缩略图网格
+└─ ext/
+   ├─ videoairename-native/         本地 Rust 扩展（nshm），见下方说明
+   │  ├─ Cargo.toml                 扩展清单：nsh-core 0.12.0、tinyasr 路径依赖、serde/reqwest/flate2/zip/tokio 等
+   │  ├─ Cargo.lock                 扩展依赖锁定
+   │  └─ src/
+   │     ├─ lib.rs                  注册 #[native_module("videoairename-native")]；暴露 Native.version/request，分发全部 JSON 路由
+   │     ├─ dto.rs                  与 TSX 共享的 camelCase 数据结构（Settings、Suggestion、MediaInfo 等）与设置校验
+   │     ├─ config.rs               数据目录解析（VAIR_DATA_DIR → 程序目录/vair-app → NSH data_dir）与 settings.json 原子读写
+   │     ├─ tools.rs                ffmpeg/ffprobe/whisper-cli 查找、子进程执行、超时与取消、stderr 截取
+   │     ├─ media.rs                ffprobe 读取媒体元数据、ffmpeg 抽取关键帧并编码为 data URI
+   │     ├─ naming.rs               文件名清理（Windows 非法字符/保留名/长度限制）、AI_RENAMED 标记与候选文件名/附属文件判定
+   │     ├─ rename.rs               审批执行：安全改名（不覆盖同名文件，自动编号）、暂存写 NFO/SRT、失败回滚与撤销校验
+   │     ├─ resources.rs            依赖探测、TinyASR 模型包与 Whisper 引擎/模型下载、进度上报、体积与校验检查
+   │     ├─ jobs.rs                 进程内任务注册表：资源下载与转写的进度、取消标志与完成/失败状态
+   │     └─ speech/
+   │        ├─ mod.rs               转写门面：按设置选择 TinyASR / whisper-cli / openai-whisper，显式 tinyasr 不回退
+   │        ├─ tinyasr.rs           内嵌 TinyASR 集成：语言包（PACK_IDS）与 Silero VAD 加载、语种识别（tinylid.bin）、状态检查、词级时间戳、ffmpeg 16kHz PCM 管道
+   │        ├─ whisper.rs           Whisper 状态与模型/VAD 校验、whisper-cli 参数拆分与执行、Silero VAD 占位符、openai-whisper JSON 回退及转 SRT
+   │        └─ subtitle.rs          词级时间戳合并为可读转写文本与分行 SRT 字幕
+   └─ vendor/
+      └─ tinyasr/                   上游 dkaraush/tinyasr 固定提交源码（commit c2e03f26，Apache-2.0；模型按需下载，不提交进仓库）
 ```
-nsh.json / nsh.lock          NSH 清单与锁定（nsh-ui 0.2.1、本地 nshm）
-App.tsx                      入口：Window、竖向 Tabs、应用菜单、Toaster、翻译
-App.test.tsx                 无界面 UI 流程测试（10 项）
-test-fixtures/               测试用 4 字节占位视频（layout-check.mp4，不参与运行）
-src/
-  types.ts / store.ts        类型与全局信号（配置、队列、日志、资源、下载、页面）
-  lib/                       native 封装、AI 请求、导入、流水线、取消、格式化、审批规则
-  screens/Tasks|Settings|Logs|About.tsx
-  components/                页面标题、确认弹窗、详情侧栏（仅业务组合）
-ext/videoairename-native/    薄 Rust 扩展：JSON 路由 Native.request(route, body)
-  src/{config,naming,tools,media,rename,resources,jobs,dto,lib}.rs
-  src/speech/{mod,tinyasr,whisper,subtitle}.rs
-ext/vendor/tinyasr/          上游固定提交源码（Apache-2.0）
-DESIGN.md                    设计系统、动效清单、最终验证记录
-THIRD-PARTY-NOTICES.md       第三方组件与许可说明
-```
+
+### 原生扩展 `ext/videoairename-native`
+
+`ext/videoairename-native` 是当前应用唯一的原生后端（nshm 本地路径依赖，JS 侧导入名 `videoairename-native`）。界面、页面状态和 AI 请求都在 TSX 中；需要访问文件系统、启动 ffmpeg/whisper 子进程、加载 TinyASR 神经网络、做安全改名与下载资源的部分集中在这个 crate。
+
+- **唯一通信边界**：`src/lib.rs` 只向 TSX 导出 `Native.version()` 和 `Native.request(route, body)`；`request` 是异步函数，把阻塞型工作放到 `blocking` 工作线程执行，入参/返回值都是 JSON 字符串，避免阻塞 NSH 引擎线程。TSX 侧由 `src/lib/native.ts` 统一封装为有类型的函数。
+- **路由分组**：`config.*`（加载/保存/重置配置与路径，`config.rs` + `dto.rs`）、`deps.check` 与 `resources.*`（依赖与模型/引擎下载状态、进度、取消，`resources.rs`）、`media.probe` / `media.frames`（媒体信息与抽帧，`media.rs`）、`speech.catalog` / `speech.transcribe` / `speech.progress` / `speech.cancel`（转写编排与取消，`speech/*`）、`naming.*`（文件名清理、建议名、标记检测、附属文件，`naming.rs`）、`rename.approve` / `rename.undo`（审批改名与撤销，`rename.rs`）、`logs.export`（日志导出，`lib.rs`）。
+- **转写与资源**：`speech/mod.rs` 是统一入口；TinyASR 由 `speech/tinyasr.rs` 直接依赖 `ext/vendor/tinyasr`（`Cargo.toml` 以 `path = "../vendor/tinyasr"` 引入，并为 `tinyasr` 的 dev 构建设置 `opt-level = 3`），Whisper 支持 `whisper-cli` 与 `openai-whisper` 回退，字幕由 `speech/subtitle.rs` 生成。模型与引擎不提交仓库，由 `resources.rs` 按需下载到数据目录并校验。
+- **可测试性**：各模块带 `#[cfg(test)]` 单元测试，`cargo test` 在 `ext/videoairename-native` 目录运行；`lib.rs` 的路由分发测试覆盖命名规则委托与未知路由报错。
 
 ## 开发与运行
 
@@ -51,7 +100,7 @@ nsh package --target windows  # 产出 Windows 安装/可执行包
 测试会读写配置，建议用隔离数据目录避免影响开发宿主里的设置：
 
 ```powershell
-$env:VAIR_DATA_DIR = "E:\AI\videoAIrename\.nsh\test-data"
+$env:VAIR_DATA_DIR = "E:\AI\video-AI-rename\.nsh\test-data"
 nsh test
 ```
 
