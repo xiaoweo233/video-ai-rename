@@ -33,10 +33,6 @@ import {
   ScrollArea,
   Select,
   Switch,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   Textarea,
   toast,
 } from "nsh-ui";
@@ -50,6 +46,7 @@ import {
   getDownloads,
   getResources,
   getSettings,
+  getSettingsSection,
   refreshResources,
 } from "../store";
 import {
@@ -62,7 +59,7 @@ import {
 } from "../lib/pipeline";
 import { formatBytes } from "../lib/format";
 import { validBaseUrl } from "../lib/ai";
-import type { PromptPreset, SectionKey, Settings as AppSettings } from "../types";
+import type { PromptPreset, Settings as AppSettings } from "../types";
 
 type DownloadKind = "tinyasr-pack" | "tinyasr-vad" | "tinyasr-lid" | "whisper-engine" | "whisper-model" | "whisper-vad";
 
@@ -205,7 +202,7 @@ function DownloadRow(props: {
 export function Settings() {
   const initial = getSettings();
   const draft = signal<AppSettings>(cloneSettings(initial));
-  const section = signal<SectionKey>("api");
+  const section = () => getSettingsSection();
   const saving = signal(false);
   const resetOpen = signal(false);
   const modelOptions = signal<string[]>(initial.model ? [initial.model] : []);
@@ -388,19 +385,8 @@ export function Settings() {
         </Alert>
       </If>
 
-      <Tabs
-        value={section()}
-        onChange={({ value }) => section.set(value as SectionKey)}
-        class="flex-1 gap-3"
-      >
-        <TabsList variant="line" accessibilityLabel="设置分区">
-          <TabsTrigger value="api">AI 接口</TabsTrigger>
-          <TabsTrigger value="naming">命名与提示词</TabsTrigger>
-          <TabsTrigger value="transcribe">语音转写</TabsTrigger>
-          <TabsTrigger value="resources">模型与引擎</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="api" class="flex-1">
+      <If when={section() === "api"}>
+        <View class="flex-1">
           <ScrollArea class="flex-1">
             <View class="gap-4 pb-6 pr-2">
               <Card>
@@ -553,9 +539,11 @@ export function Settings() {
               </Card>
             </View>
           </ScrollArea>
-        </TabsContent>
+        </View>
+      </If>
 
-        <TabsContent value="naming" class="flex-1">
+      <If when={section() === "naming"}>
+        <View class="flex-1">
           <ScrollArea class="flex-1">
             <View class="gap-4 pb-6 pr-2">
               <Card>
@@ -697,9 +685,11 @@ export function Settings() {
               </Card>
             </View>
           </ScrollArea>
-        </TabsContent>
+        </View>
+      </If>
 
-        <TabsContent value="transcribe" class="flex-1">
+      <If when={section() === "transcribe"}>
+        <View class="flex-1">
           <ScrollArea class="flex-1">
             <View class="gap-4 pb-6 pr-2">
               <Card>
@@ -936,9 +926,11 @@ export function Settings() {
               </Card>
             </View>
           </ScrollArea>
-        </TabsContent>
+        </View>
+      </If>
 
-        <TabsContent value="resources" class="flex-1">
+      <If when={section() === "resources"}>
+        <View class="flex-1">
           <ScrollArea class="flex-1">
             <View class="gap-4 pb-6 pr-2">
               <Alert variant="info" icon="info" role="none">
@@ -1058,8 +1050,8 @@ export function Settings() {
               </Card>
             </View>
           </ScrollArea>
-        </TabsContent>
-      </Tabs>
+        </View>
+      </If>
 
       <ConfirmDialog
         open={resetOpen()}

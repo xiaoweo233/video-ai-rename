@@ -9,6 +9,7 @@ import type {
   PageKey,
   QueueItem,
   ResourceStatus,
+  SectionKey,
   Settings,
   SpeechCatalog,
 } from "./types";
@@ -69,6 +70,7 @@ const previewOnlySignal = signal(false);
 const downloadsSignal = signal<Record<string, DownloadState>>({});
 const batchRunningSignal = signal(false);
 const pageSignal = signal<PageKey>("tasks");
+const settingsSectionSignal = signal<SectionKey>("api");
 
 let logSeq = 1;
 let bootStarted = false;
@@ -86,6 +88,8 @@ export const getBatchRunning = (): boolean => batchRunningSignal();
 export const setBatchRunning = (next: boolean) => batchRunningSignal.set(next);
 export const getPage = (): PageKey => pageSignal();
 export const setPage = (next: PageKey) => pageSignal.set(next);
+export const getSettingsSection = (): SectionKey => settingsSectionSignal();
+export const setSettingsSection = (next: SectionKey) => settingsSectionSignal.set(next);
 
 export const setSettings = (next: Settings) => settingsSignal.set(next);
 export const setConfigPath = (path: string) => configPathSignal.set(path);

@@ -1,4 +1,4 @@
-// Video detail and naming-suggestion editor, composed from official Dialog/Field/DescriptionList parts.
+// Inline detail sidebar for the selected queue item, composed from official nsh-ui parts.
 
 import { Clipboard, computed, Image, signal, Text, View } from "nsh";
 import {
@@ -10,16 +10,16 @@ import {
   DescriptionItem,
   DescriptionList,
   DescriptionTerm,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
   Field,
   FieldDescription,
   FieldLabel,
+  Icon,
   Input,
   ScrollArea,
   Textarea,
@@ -29,7 +29,47 @@ import { getItem } from "../store";
 import { approveItem, editSuggestion } from "../lib/pipeline";
 import { formatBytes, formatDateTime, formatDuration, statusInfo } from "../lib/format";
 
-export function TaskDetailDialog(props: { id: string; onClose: () => void }) {
+function DetailHeader(props: { subtitle?: string; onCollapse: () => void }) {
+  return (
+    <View class="flex-row items-center justify-between gap-2 border-b border-border px-4 py-3 shrink-0">
+      <View class="flex-1 gap-0.5">
+        <Text class="font-semibold text-foreground">任务详情</Text>
+        <If when={props.subtitle}>
+          <Text class="text-xs text-muted-foreground">{props.subtitle}</Text>
+        </If>
+      </View>
+      <Button
+        size="sm"
+        variant="ghost"
+        icon="chevron-right"
+        iconOnly
+        accessibilityLabel="折叠详情栏"
+        onPress={props.onCollapse}
+      />
+    </View>
+  );
+}
+
+/** Shown when the detail sidebar is expanded but no queue item is selected. */
+export function TaskDetailPlaceholder(props: { onCollapse: () => void }) {
+  return (
+    <View class="flex-1 min-h-0 flex-col bg-card">
+      <DetailHeader onCollapse={props.onCollapse} />
+      <Empty class="flex-1">
+        <EmptyHeader>
+          <EmptyMedia>
+            <Icon name="file" size="lg" />
+          </EmptyMedia>
+          <EmptyTitle>未选择任务</EmptyTitle>
+          <EmptyDescription>点击队列条目的「详情」，在这里查看媒体信息与命名建议。</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent />
+      </Empty>
+    </View>
+  );
+}
+
+export function TaskDetailPanel(props: { id: string; onCollapse: () => void }) {
   const initial = getItem(props.id);
   const titleDraft = signal(initial?.suggestion?.title ?? "");
   const plotDraft = signal(initial?.suggestion?.plot ?? "");
@@ -52,8 +92,7 @@ export function TaskDetailDialog(props: { id: string; onClose: () => void }) {
   const approve = async () => {
     approving.set(true);
     try {
-      const ok = await approveItem(props.id);
-      if (ok) props.onClose();
+      await approveItem(props.id);
     } finally {
       approving.set(false);
     }
@@ -70,22 +109,43 @@ export function TaskDetailDialog(props: { id: string; onClose: () => void }) {
   };
 
   return (
-    <Dialog
-      open={true}
-      onOpenChange={({ open }) => {
-        if (!open) props.onClose();
-      }}
-    >
-      <DialogContent class="max-w-[680px] w-full">
-        <DialogHeader>
-          <DialogTitle>视频详情与命名建议</DialogTitle>
-          <DialogDescription>{item()?.fileName ?? ""}</DialogDescription>
-        </DialogHeader>
-        <ScrollArea class="max-h-[26rem]">
-          <View class="gap-4 pr-2">
-            <If when={item()?.thumbnail}>
-              <View class="w-full h-56 rounded-md border border-border bg-muted items-center justify-center overflow-hidden">
-                <Image src={item()?.thumbnail ?? ""} class="w-full h-56 object-contain" />
+    <View class="flex-1 min-h-0 flex-col bg-card">
+      <DetailHeader subtitle={item()?.fileName ?? ""} onCollapse={props.onCollapse} />
+      <If when={editable()}>
+        <View class="flex-row items-center justify-end gap-2 border-b border-border px-4 py-2 shrink-0">
+          <Button size="sm" variant="outline" loading={saving()} onPress={() => void save()}>
+            保存修改
+          </Button>
+          <Button
+            size="sm"
+            icon="check"
+            loading={approving()}
+            accessibilityLabel="详情通过并更名"
+            onPress={() => void approve()}
+          >
+            通过并更名
+          </Button>
+        </View>
+      </If>
+      <If
+        when={item()}
+        else={
+          <Empty class="flex-1">
+            <EmptyHeader>
+              <EmptyMedia>
+                <Icon name="file" size="lg" />
+              </EmptyMedia>
+              <EmptyTitle>任务已不在队列</EmptyTitle>
+              <EmptyDescription>该条目可能已被移除或清空，请从队列中选择其他任务。</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent />
+          </Empty>
+        }
+      >
+        <ScrollArea class="flex-1 min-h-0">
+          <View class="gap-4 p-4">
+            <If when={item()?.thumbnail}>              <View class="w-full h-40 rounded-md border border-border bg-muted items-center justify-center overflow-hidden">
+                <Image src={item()?.thumbnail ?? ""} class="w-full h-40 object-contain" />
               </View>
             </If>
             <View class="gap-2">
@@ -98,13 +158,11 @@ export function TaskDetailDialog(props: { id: string; onClose: () => void }) {
                   <Badge variant="outline">仅预览（不落盘）</Badge>
                 </If>
               </View>
-              <View class="flex-row items-center gap-2">
-                <Text class="flex-1 text-sm text-muted-foreground">路径：{item()?.path ?? ""}</Text>
-                <Button size="xs" variant="ghost" icon="copy" onPress={() => void copyPath()}>
-                  复制路径
-                </Button>
+              <View class="flex-row items-start gap-2">
+                <Text class="flex-1 text-xs text-muted-foreground">路径：{item()?.path ?? ""}</Text>
+                <Button size="xs" variant="ghost" icon="copy" iconOnly accessibilityLabel="复制路径" onPress={() => void copyPath()} />
               </View>
-              <DescriptionList columns={2} size="sm">
+              <DescriptionList columns={1} size="sm">
                 <DescriptionItem>
                   <DescriptionTerm>时长</DescriptionTerm>
                   <DescriptionDetails>{formatDuration(item()?.duration ?? 0)}</DescriptionDetails>
@@ -162,7 +220,7 @@ export function TaskDetailDialog(props: { id: string; onClose: () => void }) {
               <If when={item()?.preview && item()?.status === "pendingApproval"}>
                 <Alert variant="info" icon="info" role="none">
                   <AlertDescription>
-                    仅预览结果不会写入磁盘。关闭任务页的「仅预览」开关后，在列表点击「重新处理」即可编辑并提交。
+                    仅预览结果不会写入磁盘。关闭三点菜单中的「仅预览（不落盘）」后，在列表点击「重新处理」即可编辑并提交。
                   </AlertDescription>
                 </Alert>
               </If>
@@ -215,18 +273,7 @@ export function TaskDetailDialog(props: { id: string; onClose: () => void }) {
             </If>
           </View>
         </ScrollArea>
-        <DialogFooter>
-          <DialogClose>关闭</DialogClose>
-          <If when={editable()}>
-            <Button variant="outline" loading={saving()} onPress={() => void save()}>
-              保存修改
-            </Button>
-            <Button icon="check" loading={approving()} onPress={() => void approve()}>
-              通过并更名
-            </Button>
-          </If>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </If>
+    </View>
   );
 }

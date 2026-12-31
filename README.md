@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **任务队列**：导入文件/文件夹/粘贴路径、递归扫描与去重、处理标记跳过、并发处理、取消全部/单条、仅预览（不落盘，关闭后重新处理才可提交）、批量审批、详情编辑、撤销更名、打开所在位置、复制路径。
+- **任务队列**：顶部一行集成「添加视频 / 添加文件夹 / 开始全部 / 批量通过 / 取消全部 / 清空队列」，「仅预览（不落盘）」收进三点菜单；左侧导航是官方 `nsh-ui` 的 `Tree`（任务 / 设置及其 AI 接口·命名与提示词·语音转写·模型与引擎子项 / 日志），可折叠为图标栏；主区右侧是可用 `ResizablePanelGroup` 拖动调宽、可折叠的详情侧栏（点击条目的「详情」打开），支持编辑标题/简介/标签、审批、看转写引擎与媒体信息、复制路径；仅预览结果只读不落盘，关闭后重新处理才可提交；支持批量审批、撤销更名、打开所在位置、移除条目。
 - **转写引擎**：`auto`（TinyASR → whisper-cli → openai-whisper）、`tinyasr`（显式选择不回退）、`whisper`（whisper-cli 失败即报错；无 CLI 时用 openai-whisper）。转写失败记录警告并继续仅视觉分析，不生成字幕。
 - **TinyASR**：内嵌 `ext/vendor/tinyasr`（固定 commit），ffmpeg 解码 16 kHz 单声道 f32le 流式喂入；支持语言包 + Silero VAD、自动语种（多语种包需要 `tinylid.bin`）、词级时间戳生成 SRT、连续转写文本参考。模型在设置页按所选语言包下载、校验并解压。
 - **AI 分析**：`/models` 拉取模型、`/chat/completions` 多帧 + 语音参考分析、宽松 JSON 解析与尾逗号修复、重试/超时/取消。
@@ -21,12 +21,13 @@
 ```
 nsh.json / nsh.lock          NSH 清单与锁定（nsh-ui 0.2.1、本地 nshm）
 App.tsx                      入口：Window、竖向 Tabs、应用菜单、Toaster、翻译
-App.test.tsx                 无界面 UI 流程测试（6 项）
+App.test.tsx                 无界面 UI 流程测试（10 项）
+test-fixtures/               测试用 4 字节占位视频（layout-check.mp4，不参与运行）
 src/
   types.ts / store.ts        类型与全局信号（配置、队列、日志、资源、下载、页面）
   lib/                       native 封装、AI 请求、导入、流水线、取消、格式化、审批规则
   screens/Tasks|Settings|Logs.tsx
-  components/                页面标题、确认弹窗、详情对话框（仅业务组合）
+  components/                页面标题、确认弹窗、详情侧栏（仅业务组合）
 ext/videoairename-native/    薄 Rust 扩展：JSON 路由 Native.request(route, body)
   src/{config,naming,tools,media,rename,resources,jobs,dto,lib}.rs
   src/speech/{mod,tinyasr,whisper,subtitle}.rs
@@ -78,11 +79,11 @@ nsh test
 | --- | --- |
 | `nsh check` | 通过（无类型错误） |
 | `nsh build` | 通过 |
-| `nsh test` | 40 项通过（Rust 22 + TSX 18，含 App 6、AI 11、审批规则 1） |
+| `nsh test` | 44 项通过（Rust 22 + TSX 22，含 App 10、AI 11、审批规则 1） |
 | `cargo clippy --all-targets -- -D warnings` | 通过（仅上游 vendored tinyasr 自身一条 dead_code 提示，不作为本 crate 警告） |
 | `nsh package --target windows` | 通过：`.nsh/out/videoAIrename/`（含 `videoAIrename.exe`）与 `.nsh/out/videoAIrename.zip`（约 19 MB）；已启动打包后的 exe，窗口标题为 `videoAIrename`，`VAIR_DATA_DIR` 数据目录正常创建。安装包 `.iss` 已生成，但本机未安装 Inno Setup 6，未构建安装程序 |
-| 真实 Windows 截屏检查 | 浅色/深色任务、设置、日志页与 960×640 窄窗口（`nsh test --target windows`） |
-| 真实 E2E（隔离数据目录） | 合成中文 TTS 视频 → TinyASR zh 真实转写 → 抽 5 帧 → 桩 AI → 详情编辑 → 审批更名 → 校验 NFO/SRT → 撤销恢复；另验证仅预览不可提交/重新处理、TinyASR 缺失时仅视觉分析不写 SRT |
+| 真实 Windows 截屏检查 | 浅色/深色、1280×820 与 960×640、`Tree` 侧边栏（设置分组展开与分节选中）、左右侧栏折叠状态、三点菜单、右侧详情栏（`nsh test --target windows`） |
+| 真实 E2E（隔离数据目录） | 合成中文 TTS 视频 → TinyASR zh 真实转写 → 抽 5 帧 → 桩 AI → 在右侧详情栏编辑标题 → 保存并在侧栏审批更名 → 校验 NFO/SRT → 撤销恢复 |
 | 真实模型下载 | TinyASR zh 语言包、Silero VAD、tinylid 通过应用设置页真实下载并校验就绪 |
 
 未实测：真实外部 AI 服务（E2E 使用本地桩响应验证请求体、鉴权头与响应解析）、真实 whisper-cli / openai-whisper 路径（本机无 Whisper 资源）、长视频、macOS/Linux/Web 目标。

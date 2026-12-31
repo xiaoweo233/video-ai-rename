@@ -1,16 +1,25 @@
 // App shell: loading state, application menu, vertical navigation Tabs and the global Toaster.
 
-import { Icon, setTranslator, Tabs, TabsContent, TabsList, TabsTrigger, Toaster } from "nsh-ui";
-import type { Label } from "nsh-ui";
-import { mount, Text, View } from "nsh";
+import { Button, Icon, setTranslator, Toaster, Tree } from "nsh-ui";
+import type { IconName, Label, TreeEntry, TreeItem } from "nsh-ui";
+import { mount, signal, Text, View } from "nsh";
 import { Menu, Window } from "nsh/desktop";
 import { Tasks } from "./src/screens/Tasks";
 import { Settings } from "./src/screens/Settings";
 import { Logs } from "./src/screens/Logs";
-import { bootstrap, getBoot, getLogs, getPage, getQueue, setPage } from "./src/store";
+import {
+  bootstrap,
+  getBoot,
+  getLogs,
+  getPage,
+  getQueue,
+  getSettingsSection,
+  setPage,
+  setSettingsSection,
+} from "./src/store";
 import { addFilesFromDialog, addFolderFromDialog, startBatch } from "./src/lib/pipeline";
 import { isBusyStatus } from "./src/lib/format";
-import type { PageKey } from "./src/types";
+import type { SectionKey } from "./src/types";
 
 // nsh-ui's own words (spinners, date pickers, empty lists) are translated here; all app copy is already Chinese.
 const ZH_LABELS: Partial<Record<Label, string>> = {
@@ -82,6 +91,29 @@ const ZH_LABELS: Partial<Record<Label, string>> = {
   "more-tabs": "更多标签页",
 };
 setTranslator((key: Label) => ZH_LABELS[key] ?? null);
+
+const SETTINGS_SECTIONS: SectionKey[] = ["api", "naming", "transcribe", "resources"];
+
+const NAV_TREE: TreeItem[] = [
+  { id: "tasks", label: "任务" },
+  {
+    id: "settings",
+    label: "设置",
+    children: [
+      { id: "settings/api", label: "AI 接口" },
+      { id: "settings/naming", label: "命名与提示词" },
+      { id: "settings/transcribe", label: "语音转写" },
+      { id: "settings/resources", label: "模型与引擎" },
+    ],
+  },
+  { id: "logs", label: "日志" },
+];
+
+function navIcon(id: string): IconName {
+  if (id === "tasks") return "activity";
+  if (id === "logs") return "file";
+  return "settings";
+}
 
 function installApplicationMenu(): void {
   Menu.setApplicationMenu([
@@ -160,8 +192,54 @@ function App() {
     // Headless test runners have no native menu bar; the window still works without it.
     console.warn("application menu unavailable:", error instanceof Error ? error.message : String(error));
   }
+  const sidebarCollapsed = signal(false);
+  const treeExpanded = signal<string[]>([]);
   const activeCount = () => getQueue().filter((item) => isBusyStatus(item.status)).length;
   const logCount = () => getLogs().length;
+  const treeSelected = () => {
+    const page = getPage();
+    if (page !== "settings") return page;
+    if (sidebarCollapsed() || !treeExpanded().includes("settings")) return "settings";
+    return `settings/${getSettingsSection()}`;
+  };
+  const selectNav = (id: string) => {
+    if (id === "tasks" || id === "logs") {
+      setPage(id);
+      return;
+    }
+    if (id === "settings") {
+      setPage("settings");
+      return;
+    }
+    if (id.startsWith("settings/")) {
+      const next = id.slice("settings/".length) as SectionKey;
+      if (SETTINGS_SECTIONS.includes(next)) {
+        setSettingsSection(next);
+        setPage("settings");
+      }
+    }
+  };
+  const renderNavItem = (entry: TreeEntry) => {
+    if (entry.depth > 0) {
+      return (
+        <View class="flex-1 flex-row items-center gap-2">
+          <Text class="text-sm">{entry.label}</Text>
+        </View>
+      );
+    }
+    return (
+      <View class="flex-1 flex-row items-center gap-2">
+        <Icon name={navIcon(entry.id)} size="sm" />
+        <Text class="text-sm font-medium">{entry.label}</Text>
+        <If when={entry.id === "tasks" && activeCount() > 0}>
+          <Text class="ml-auto text-xs">{String(activeCount())}</Text>
+        </If>
+        <If when={entry.id === "logs" && logCount() > 0}>
+          <Text class="ml-auto text-xs">{String(logCount())}</Text>
+        </If>
+      </View>
+    );
+  };
   return (
     <View class="flex-1 bg-background">
       <If
@@ -173,41 +251,83 @@ function App() {
           </View>
         }
       >
-        <Tabs
-          orientation="vertical"
-          value={getPage()}
-          onChange={({ value }) => setPage(value as PageKey)}
-          class="flex-1 gap-0"
-        >
-          <TabsList
-            variant="line"
-            accessibilityLabel="主导航"
-            class="w-52 shrink-0 border-r border-border bg-card p-3 gap-1"
+        <View class="flex-1 flex-row gap-0">
+          <View
+            class={
+              sidebarCollapsed()
+                ? "w-14 shrink-0 border-r border-border bg-card flex-col transition-all duration-200"
+                : "w-52 shrink-0 border-r border-border bg-card flex-col transition-all duration-200"
+            }
           >
-            <TabsTrigger
-              value="tasks"
-              icon="activity"
-              count={activeCount() > 0 ? String(activeCount()) : null}
+            <View
+              class={
+                sidebarCollapsed()
+                  ? "flex-row items-center justify-center px-2 pt-3 pb-1"
+                  : "flex-row items-center justify-between px-3 pt-3 pb-1"
+              }
             >
-              任务
-            </TabsTrigger>
-            <TabsTrigger value="settings" icon="settings">
-              设置
-            </TabsTrigger>
-            <TabsTrigger value="logs" icon="file" count={logCount() > 0 ? String(logCount()) : null}>
-              日志
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="tasks" class="flex-1">
-            <Tasks />
-          </TabsContent>
-          <TabsContent value="settings" class="flex-1">
-            <Settings />
-          </TabsContent>
-          <TabsContent value="logs" class="flex-1">
-            <Logs />
-          </TabsContent>
-        </Tabs>
+              <If when={!sidebarCollapsed()}>
+                <Text class="text-xs font-medium text-muted-foreground">导航</Text>
+              </If>
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={sidebarCollapsed() ? "chevron-right" : "chevron-left"}
+                iconOnly
+                accessibilityLabel={sidebarCollapsed() ? "展开侧边栏" : "折叠侧边栏"}
+                onPress={() => sidebarCollapsed.update((collapsed) => !collapsed)}
+              />
+            </View>
+            <If
+              when={sidebarCollapsed()}
+              else={
+                <Tree
+                  class="flex-1 min-h-0 w-full"
+                  items={NAV_TREE}
+                  expanded={treeExpanded()}
+                  onExpandedChange={({ expanded }) => treeExpanded.set(expanded)}
+                  selected={treeSelected()}
+                  onSelectedChange={({ selected }) => selectNav(selected)}
+                  guides={false}
+                  size="sm"
+                  listClass="p-2 pt-1"
+                  accessibilityLabel="主导航"
+                  renderItem={renderNavItem}
+                />
+              }
+            >
+              <View class="flex-1 gap-1 p-2 pt-1">
+                <Button
+                  size="sm"
+                  variant={getPage() === "tasks" ? "secondary" : "ghost"}
+                  icon="activity"
+                  iconOnly
+                  accessibilityLabel={activeCount() > 0 ? `任务（${activeCount()} 个处理中）` : "任务"}
+                  onPress={() => setPage("tasks")}
+                />
+                <Button
+                  size="sm"
+                  variant={getPage() === "settings" ? "secondary" : "ghost"}
+                  icon="settings"
+                  iconOnly
+                  accessibilityLabel="设置"
+                  onPress={() => setPage("settings")}
+                />
+                <Button
+                  size="sm"
+                  variant={getPage() === "logs" ? "secondary" : "ghost"}
+                  icon="file"
+                  iconOnly
+                  accessibilityLabel={logCount() > 0 ? `日志（${logCount()} 条）` : "日志"}
+                  onPress={() => setPage("logs")}
+                />
+              </View>
+            </If>
+          </View>
+          <View class="flex-1 min-w-0">
+            {getPage() === "tasks" ? <Tasks /> : getPage() === "settings" ? <Settings /> : <Logs />}
+          </View>
+        </View>
       </If>
       <Toaster />
     </View>

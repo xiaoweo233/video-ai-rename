@@ -11,8 +11,7 @@ import {
   Button,
   Card,
   DropdownMenu,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
+  DropdownMenuCheckboxItem,
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -22,12 +21,13 @@ import {
   Icon,
   Input,
   Progress,
-  Switch,
+  ResizablePanel,
+  ResizablePanelGroup,
   toast,
 } from "nsh-ui";
 import { PageHeader } from "../components/PageHeader";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { TaskDetailDialog } from "../components/TaskDetailDialog";
+import { TaskDetailPanel, TaskDetailPlaceholder } from "../components/TaskDetailPanel";
 import {
   getBatchRunning,
   getBoot,
@@ -69,6 +69,9 @@ export function Tasks() {
   const selectedId = signal<string | null>(null);
   const confirmClearOpen = signal(false);
   const manualPath = signal("");
+  const detailCollapsed = signal(false);
+  const detailWidth = signal(330);
+  const detailRailWidth = 44;
   const busyNow = computed(() => getBatchRunning() || getQueue().some((item) => isBusyStatus(item.status)));
   const queuedCount = computed(() => getQueue().filter((item) => item.status === "queued").length);
   const pendingCount = computed(
@@ -106,8 +109,9 @@ export function Tasks() {
   };
 
   const confirmClear = () => {
-    if (clearQueue()) confirmClearOpen.set(false);
-    else confirmClearOpen.set(false);
+    const cleared = clearQueue();
+    if (cleared) selectedId.set(null);
+    confirmClearOpen.set(false);
   };
 
   const addManualPath = async () => {
@@ -119,11 +123,18 @@ export function Tasks() {
 
   return (
     <View class="flex-1 gap-4 p-6">
-      <PageHeader title="任务队列" description={queueSummary(getQueue())}>
-        <Button icon="plus" onPress={() => void addFilesFromDialog()}>
+      <PageHeader
+        title="任务队列"
+        description={`${queueSummary(getQueue())}${getPreviewOnly() ? " · 仅预览（不落盘）" : ""}`}
+      >
+        <Button size="sm" icon="plus" onPress={() => void addFilesFromDialog()}>
           添加视频
         </Button>
+        <Button size="sm" variant="outline" icon="folder" onPress={() => void addFolderFromDialog()}>
+          添加文件夹
+        </Button>
         <Button
+          size="sm"
           icon="activity"
           variant="secondary"
           loading={getBatchRunning()}
@@ -132,16 +143,51 @@ export function Tasks() {
         >
           开始全部
         </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          icon="check"
+          disabled={pendingCount() === 0}
+          onPress={() => void approveBatch()}
+        >
+          {`批量通过（${pendingCount()}）`}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          icon="x"
+          disabled={!busyNow() && queuedCount() === 0}
+          onPress={() => void cancelAll()}
+        >
+          取消全部
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          icon="trash-2"
+          disabled={busyNow() || getQueue().length === 0}
+          onPress={() => confirmClearOpen.set(true)}
+        >
+          清空队列
+        </Button>
         <DropdownMenu
           trigger={
-            <Button variant="outline" icon="ellipsis" iconOnly accessibilityLabel="更多队列操作" />
+            <Button
+              size="sm"
+              variant={getPreviewOnly() ? "secondary" : "outline"}
+              icon="ellipsis"
+              iconOnly
+              accessibilityLabel="更多队列操作"
+            />
           }
         >
-          <DropdownMenuItem onSelect={() => void addFolderFromDialog()}>添加文件夹</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem disabled={busyNow() || getQueue().length === 0} onSelect={() => confirmClearOpen.set(true)}>
-            清空队列
-          </DropdownMenuItem>
+          <DropdownMenuCheckboxItem
+            checked={getPreviewOnly()}
+            onChange={({ checked }) => setPreviewOnly(checked)}
+            description="仅展示分析结果，不写入磁盘；关闭后可重新处理并提交"
+          >
+            仅预览（不落盘）
+          </DropdownMenuCheckboxItem>
         </DropdownMenu>
       </PageHeader>
 
@@ -201,49 +247,28 @@ export function Tasks() {
         </Alert>
       </If>
 
-      <View class="flex-row items-center gap-2 flex-wrap">
-        <Button
-          variant="outline"
-          size="sm"
-          icon="check"
-          disabled={pendingCount() === 0}
-          onPress={() => void approveBatch()}
-        >
-          批量通过（{pendingCount()}）
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          icon="x"
-          disabled={!busyNow() && queuedCount() === 0}
-          onPress={() => void cancelAll()}
-        >
-          取消全部
-        </Button>
-        <View class="flex-1" />
-        <Switch
-          size="sm"
-          checked={getPreviewOnly()}
-          onChange={({ checked }) => setPreviewOnly(checked)}
-        >
-          仅预览（不落盘）
-        </Switch>
-      </View>
-
-      <If
-        when={getQueue().length === 0}
-        else={
-          <Card class="flex-1">
-            <List
-              each={getQueue()}
-              keyExtractor={(item) => item.id}
-              estimatedItemSize={188}
-              class="flex-1"
-            >
+      <ResizablePanelGroup
+        axis="horizontal"
+        class="flex-1"
+        disabled={detailCollapsed()}
+        handleAccessibilityLabel="调整详情栏宽度"
+      >
+        <ResizablePanel minSize={280}>
+          <View class="flex-1 min-h-0 pr-3">
+            <If
+              when={getQueue().length === 0}
+              else={
+                <Card class="flex-1">
+                  <List
+                    each={getQueue()}
+                    keyExtractor={(item) => item.id}
+                    estimatedItemSize={188}
+                    class="flex-1"
+                  >
               {(item) => (
                 <View class="border-b border-border p-4">
-                  <View class="flex-row gap-4">
-                    <View class="w-32 h-20 rounded-md border border-border bg-muted items-center justify-center overflow-hidden">
+                  <View class="flex-row gap-3">
+                    <View class="w-24 h-16 rounded-md border border-border bg-muted items-center justify-center overflow-hidden">
                       <If when={item().thumbnail} else={<Icon name="file" size="lg" class="text-muted-foreground" />}>
                         {() => <Image src={item().thumbnail ?? ""} class="w-full h-full object-cover" />}
                       </If>
@@ -379,8 +404,12 @@ export function Tasks() {
                         </If>
                         <Button
                           size="sm"
-                          variant="ghost"
-                          onPress={() => selectedId.set(item().id)}
+                          variant={selectedId() === item().id ? "secondary" : "ghost"}
+                          icon="file"
+                          onPress={() => {
+                            selectedId.set(item().id);
+                            detailCollapsed.set(false);
+                          }}
                         >
                           详情
                         </Button>
@@ -391,7 +420,10 @@ export function Tasks() {
                             icon="trash-2"
                             iconOnly
                             accessibilityLabel={`移除 ${item().fileName}`}
-                            onPress={() => removeItem(item().id)}
+                            onPress={() => {
+                              const removed = removeItem(item().id);
+                              if (removed && selectedId() === item().id) selectedId.set(null);
+                            }}
                           />
                         </If>
                       </View>
@@ -445,10 +477,43 @@ export function Tasks() {
           </EmptyContent>
         </Empty>
       </If>
-
-      <If when={selectedId() !== null}>
-        {() => <TaskDetailDialog id={selectedId() ?? ""} onClose={() => selectedId.set(null)} />}
-      </If>
+          </View>
+        </ResizablePanel>
+        <ResizablePanel
+          preferredSize={detailCollapsed() ? detailRailWidth : detailWidth()}
+          minSize={detailCollapsed() ? detailRailWidth : 260}
+          maxSize={detailCollapsed() ? detailRailWidth : 560}
+          fixed
+          onResize={({ size }) => {
+            if (!detailCollapsed()) detailWidth.set(Math.round(size));
+          }}
+        >
+          <View class="flex-1 min-h-0 flex-col">
+            <If
+              when={detailCollapsed()}
+              else={
+                <Each of={selectedId() ? [selectedId()!] : []} key={(id) => id}>
+                  {(id) => <TaskDetailPanel id={id()} onCollapse={() => detailCollapsed.set(true)} />}
+                </Each>
+              }
+            >
+              <View class="flex-1 min-h-0 flex-col items-center bg-card pt-3">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="chevron-left"
+                  iconOnly
+                  accessibilityLabel="展开详情栏"
+                  onPress={() => detailCollapsed.set(false)}
+                />
+              </View>
+            </If>
+            <If when={!detailCollapsed() && !selectedId()}>
+              <TaskDetailPlaceholder onCollapse={() => detailCollapsed.set(true)} />
+            </If>
+          </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
 
       <ConfirmDialog
         open={confirmClearOpen()}

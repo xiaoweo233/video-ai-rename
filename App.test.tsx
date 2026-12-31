@@ -119,3 +119,95 @@ test("logs level Select filters the list and can show an empty filter state", as
   await app.press("全部级别");
   await app.waitFor("INFO");
 });
+
+test("left sidebar collapses to an icon rail and keeps navigation usable", async () => {
+  const app = await open("./App.tsx");
+  await app.setViewport(1280, 820);
+  await app.waitFor("任务队列");
+  expect(app.texts()).toContain("导航");
+  expect(app.texts().join("")).not.toContain("语音转写");
+  await app.press("折叠侧边栏");
+  await app.waitFor("展开侧边栏");
+  await app.press("设置");
+  await app.waitFor("AI 服务连接");
+  await app.press("任务");
+  await app.waitFor("任务队列");
+  await app.press("展开侧边栏");
+  await app.waitFor("折叠侧边栏");
+  expect(app.texts()).toContain("导航");
+});
+
+test("sidebar Tree expands settings and switches settings sections", async () => {
+  const app = await open("./App.tsx");
+  await app.setViewport(1280, 820);
+  await app.waitFor("任务队列");
+  expect(app.texts().join("")).not.toContain("语音转写");
+  await app.press("设置");
+  await app.waitFor("AI 服务连接");
+  await app.waitFor("语音转写");
+  await app.press("语音转写");
+  await app.waitFor("转写引擎");
+  await app.press("模型与引擎");
+  await app.waitFor("FFmpeg 与数据目录");
+  await app.press("日志");
+  await app.waitFor("运行日志");
+  await app.press("设置");
+  await app.waitFor("FFmpeg 与数据目录");
+});
+
+test("top bar keeps folder and batch actions inline; preview toggle lives in the overflow menu", async () => {
+  const app = await open("./App.tsx");
+  await app.setViewport(1280, 820);
+  await app.waitFor("任务队列");
+  const texts = app.texts().join("");
+  expect(texts).toContain("添加视频");
+  expect(texts).toContain("添加文件夹");
+  expect(texts).toContain("批量通过（0）");
+  expect(texts).toContain("取消全部");
+  expect(texts).toContain("清空队列");
+  expect(app.enabled("批量通过（0）")).toBe(false);
+  expect(app.enabled("清空队列")).toBe(false);
+  expect(texts).not.toContain("仅预览（不落盘）");
+
+  await app.press("label:更多队列操作");
+  await app.waitFor("仅预览（不落盘）");
+  await app.press("仅预览（不落盘）");
+  await app.waitFor("暂无任务 · 仅预览（不落盘）");
+
+  await app.press("label:更多队列操作");
+  await app.waitFor("仅预览（不落盘）");
+  await app.press("仅预览（不落盘）");
+  await app.waitFor("暂无任务 · 仅预览（不落盘）", { state: "gone" });
+});
+
+test("right detail sidebar collapses, shows the selected item and clears on removal", async () => {
+  const fixtureUrl = new URL("./test-fixtures/layout-check.mp4", import.meta.url);
+  const file = decodeURIComponent(fixtureUrl.pathname).replace(/^\/([A-Za-z]:)/, "$1");
+    const app = await open("./App.tsx");
+    await app.setViewport(1280, 820);
+    await app.waitFor("任务队列");
+    expect(app.texts()).toContain("未选择任务");
+
+    await app.press("折叠详情栏");
+    await app.waitFor("展开详情栏");
+    await app.waitFor("未选择任务", { state: "gone" });
+    await app.press("展开详情栏");
+    await app.waitFor("未选择任务");
+
+    await app.type("label:手动输入路径", file);
+    await app.press("添加路径");
+    await app.waitFor("已添加到队列", { timeout: 10000 });
+    await app.waitFor("layout-check.mp4");
+    await app.press("详情");
+    await app.waitFor("该条目还没有命名建议。请先在任务列表中开始处理。", { timeout: 10000 });
+    expect(app.texts().join("")).toContain(file);
+
+    await app.press("折叠详情栏");
+    await app.waitFor("展开详情栏");
+    await app.press("展开详情栏");
+    await app.waitFor("该条目还没有命名建议。请先在任务列表中开始处理。", { timeout: 10000 });
+
+    await app.press("移除 layout-check.mp4");
+    await app.waitFor("未选择任务", { timeout: 10000 });
+    expect(app.texts().join("")).not.toContain(file);
+});
