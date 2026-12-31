@@ -1,0 +1,12 @@
+{
+  "name": "videoAIrename",
+  "id": "com.example.videoairename",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "nsh-ui": "^0.2.1",
+    "videoairename-native": {
+      "path": "ext/videoairename-native"
+    }
+  }
+}

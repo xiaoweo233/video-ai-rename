@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "nsh-ui",
+      "version": "0.2.1",
+      "source": "crates.io",
+      "checksum": "sha256-7de9db6a6ad6b654c36446fc39c7b261369b2ace83305a125d740cf7a66967a7",
+      "dir": "nsh-ui/0.2.1",
+      "module": "nsh-ui"
+    },
+    {
+      "name": "videoairename-native",
+      "version": "0.1.0",
+      "path": "ext/videoairename-native",
+      "module": "videoairename-native"
+    }
+  ]
+}
