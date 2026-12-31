@@ -1,7 +1,7 @@
 {
   "name": "videoAIrename",
   "id": "com.example.videoairename",
-  "version": "1.0.0",
+  "version": "0.0.1",
   "build": 1,
   "dependencies": {
     "nsh-ui": "^0.2.1",

@@ -330,8 +330,8 @@ function App() {
             <View
               class={
                 sidebarCollapsed()
-                  ? "border-t border-border p-2 items-center shrink-0"
-                  : "border-t border-border p-2 shrink-0"
+                  ? "border-t border-border p-2 gap-1 items-center shrink-0"
+                  : "border-t border-border p-2 gap-1 shrink-0"
               }
             >
               <If
@@ -358,6 +358,15 @@ function App() {
                   onPress={() => setPage("about")}
                 />
               </If>
+              <Text
+                class={
+                  sidebarCollapsed()
+                    ? "text-xs text-muted-foreground"
+                    : "px-2 text-xs text-muted-foreground"
+                }
+              >
+                {sidebarCollapsed() ? "0.0.1" : "版本 0.0.1"}
+              </Text>
             </View>
           </View>
           <View class="flex-1 min-w-0">
