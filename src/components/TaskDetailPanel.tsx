@@ -18,7 +18,6 @@ import {
   EmptyMedia,
   EmptyTitle,
   Field,
-  FieldDescription,
   FieldLabel,
   Icon,
   Input,
@@ -27,6 +26,7 @@ import {
   toast,
 } from "nsh-ui";
 import { getItem, getPreviewOnly } from "../store";
+import { HintTooltip } from "./HintTooltip";
 import {
   approveItem,
   cancelItem,
@@ -65,7 +65,7 @@ function DetailHeader(props: { subtitle?: string; onCollapse: () => void }) {
 /** Shown when the detail sidebar is expanded but no queue item is selected. */
 export function TaskDetailPlaceholder(props: { onCollapse: () => void }) {
   return (
-    <View class="flex-1 min-h-0 flex-col bg-card">
+    <View class="flex-1 min-h-0 flex-col bg-card border border-border rounded-xl overflow-hidden">
       <DetailHeader onCollapse={props.onCollapse} />
       <Empty class="flex-1">
         <EmptyHeader>
@@ -131,7 +131,7 @@ export function TaskDetailPanel(props: { id: string; onCollapse: () => void; onR
   };
 
   return (
-    <View class="flex-1 min-h-0 flex-col bg-card">
+    <View class="flex-1 min-h-0 flex-col bg-card border border-border rounded-xl overflow-hidden">
       <DetailHeader subtitle={item()?.fileName ?? ""} onCollapse={props.onCollapse} />
       <If when={item()}>
         <View class="flex-row items-center justify-end gap-2 flex-wrap border-b border-border px-4 py-2 shrink-0">
@@ -327,7 +327,13 @@ export function TaskDetailPanel(props: { id: string; onCollapse: () => void; onR
             >
               <View class="gap-3">
                 <Field>
-                  <FieldLabel>建议标题</FieldLabel>
+                  <FieldLabel
+                    tooltip={
+                      <HintTooltip text="保存时按文件名规则清理非法字符；留空会被拒绝。" />
+                    }
+                  >
+                    建议标题
+                  </FieldLabel>
                   <Input
                     value={titleDraft()}
                     onChange={({ value }) => titleDraft.set(value)}
@@ -335,7 +341,6 @@ export function TaskDetailPanel(props: { id: string; onCollapse: () => void; onR
                     accessibilityLabel="建议标题"
                     placeholder="用于生成文件名的标题"
                   />
-                  <FieldDescription>保存时按文件名规则清理非法字符；留空会被拒绝。</FieldDescription>
                 </Field>
                 <Field>
                   <FieldLabel>简介</FieldLabel>
@@ -348,7 +353,13 @@ export function TaskDetailPanel(props: { id: string; onCollapse: () => void; onR
                   />
                 </Field>
                 <Field>
-                  <FieldLabel>标签</FieldLabel>
+                  <FieldLabel
+                    tooltip={
+                      <HintTooltip text="用逗号分隔；重复标签会被去除，最多保留 20 个。" />
+                    }
+                  >
+                    标签
+                  </FieldLabel>
                   <Input
                     value={tagsDraft()}
                     onChange={({ value }) => tagsDraft.set(value)}
@@ -356,7 +367,6 @@ export function TaskDetailPanel(props: { id: string; onCollapse: () => void; onR
                     accessibilityLabel="建议标签"
                     placeholder="用逗号分隔，最多 20 个"
                   />
-                  <FieldDescription>用逗号分隔；重复标签会被去除，最多保留 20 个。</FieldDescription>
                 </Field>
                 <Text class="text-sm text-muted-foreground">
                   当前建议文件名：{item()?.suggestion?.proposedName ?? "—"}

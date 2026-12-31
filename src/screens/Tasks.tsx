@@ -12,6 +12,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -22,9 +23,11 @@ import {
   Input,
   ResizablePanel,
   ResizablePanelGroup,
+  toast,
 } from "nsh-ui";
 import { PageHeader } from "../components/PageHeader";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { HintTooltip } from "../components/HintTooltip";
 import { TaskDetailPanel, TaskDetailPlaceholder } from "../components/TaskDetailPanel";
 import { QueueInfoList } from "../components/QueueInfoList";
 import { QueueIconGrid } from "../components/QueueIconGrid";
@@ -48,14 +51,17 @@ import {
   cancelAll,
   clearQueue,
   removeItem,
+  setAutoApprove,
   startBatch,
 } from "../lib/pipeline";
+import { fileUriToPath } from "../lib/import";
 import { isBusyStatus, queueSummary } from "../lib/format";
 
 export function Tasks() {
   const selectedId = signal<string | null>(null);
   const confirmClearOpen = signal(false);
   const manualPath = signal("");
+  const dropActive = signal(false);
   const detailCollapsed = signal(false);
   const detailWidth = signal(330);
   const detailRailWidth = 44;
@@ -105,8 +111,31 @@ export function Tasks() {
     await addPaths(value.split(/\r?\n/));
   };
 
+  const addDroppedUris = (uris: string[]) => {
+    const paths = uris.map(fileUriToPath).filter((path): path is string => !!path);
+    if (!paths.length) {
+      toast("未添加视频", { description: "仅支持拖入本地视频文件或文件夹", kind: "info" });
+      return;
+    }
+    void addPaths(paths);
+  };
+
   return (
-    <View class="flex-1 gap-4 p-6">
+    <View
+      class={
+        dropActive()
+          ? "flex-1 gap-4 p-6 rounded-xl border-2 border-dashed border-primary bg-primary/5"
+          : "flex-1 gap-4 p-6 rounded-xl border-2 border-transparent"
+      }
+      onFileDragEnter={(e) => {
+        if (e.uris.some((uri) => /^file:/i.test(uri))) dropActive.set(true);
+      }}
+      onFileDragLeave={() => dropActive.set(false)}
+      onFileDrop={(e) => {
+        dropActive.set(false);
+        if (e.uris.length > 0) addDroppedUris(e.uris);
+      }}
+    >
       <PageHeader
         title="任务队列"
         description={`${queueSummary(getQueue())}${getPreviewOnly() ? " · 仅预览（不落盘）" : ""}`}
@@ -158,7 +187,7 @@ export function Tasks() {
           trigger={
             <Button
               size="sm"
-              variant={getPreviewOnly() ? "secondary" : "outline"}
+              variant={getPreviewOnly() || getSettings().autoApprove ? "secondary" : "outline"}
               icon="ellipsis"
               iconOnly
               accessibilityLabel="更多队列操作"
@@ -168,12 +197,30 @@ export function Tasks() {
           <DropdownMenuCheckboxItem
             checked={getPreviewOnly()}
             onChange={({ checked }) => setPreviewOnly(checked)}
-            description="仅展示分析结果，不写入磁盘；关闭后可重新处理并提交"
+            accessibilityDescription="仅展示分析结果，不写入磁盘；关闭后可重新处理并提交"
+            tooltip={<HintTooltip text="仅展示分析结果，不写入磁盘；关闭后可重新处理并提交" />}
           >
             仅预览（不落盘）
           </DropdownMenuCheckboxItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuCheckboxItem
+            checked={getSettings().autoApprove}
+            onChange={({ checked }) => void setAutoApprove(checked)}
+            accessibilityDescription="分析完成后自动通过审批并更名落盘；开启仅预览时不会落盘"
+            tooltip={
+              <HintTooltip text="分析完成后自动通过审批并更名落盘；开启仅预览时不会落盘" />
+            }
+          >
+            自动通过审批
+          </DropdownMenuCheckboxItem>
         </DropdownMenu>
       </PageHeader>
+
+      <If when={dropActive()}>
+        <Alert variant="info" icon="download" role="none">
+          <AlertTitle>松开鼠标即可添加视频或文件夹</AlertTitle>
+        </Alert>
+      </If>
 
       <If when={getBoot().error}>
         <Alert variant="destructive" icon="octagon-x">
@@ -265,14 +312,16 @@ export function Tasks() {
                   <DropdownMenuRadioItem
                     value="icons"
                     icon="layout-dashboard"
-                    description="缩略图网格，点击条目查看详情"
+                    accessibilityDescription="缩略图网格，点击条目查看详情"
+                    tooltip={<HintTooltip text="缩略图网格，点击条目查看详情" />}
                   >
                     图标
                   </DropdownMenuRadioItem>
                   <DropdownMenuRadioItem
                     value="list"
                     icon="file"
-                    description="紧凑行，显示媒体信息、建议与操作"
+                    accessibilityDescription="紧凑行，显示媒体信息、建议与操作"
+                    tooltip={<HintTooltip text="紧凑行，显示媒体信息、建议与操作" />}
                   >
                     信息列表
                   </DropdownMenuRadioItem>
@@ -304,7 +353,7 @@ export function Tasks() {
                   </EmptyMedia>
                   <EmptyTitle>队列里还没有视频</EmptyTitle>
                   <EmptyDescription>
-                    添加视频文件，或扫描一个文件夹。文件名含处理标记且开启“跳过已处理”时，会自动跳过。
+                    添加视频文件、扫描文件夹，或把视频文件/文件夹直接拖到这里。文件名含处理标记且开启“跳过已处理”时，会自动跳过。
                   </EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>
@@ -350,7 +399,7 @@ export function Tasks() {
             if (!detailCollapsed()) detailWidth.set(Math.round(size));
           }}
         >
-          <View class="flex-1 min-h-0 flex-col">
+          <View class="flex-1 min-h-0 flex-col p-1 pl-0">
             <If
               when={detailCollapsed()}
               else={
@@ -365,7 +414,7 @@ export function Tasks() {
                 </Each>
               }
             >
-              <View class="flex-1 min-h-0 flex-col items-center bg-card pt-3">
+              <View class="flex-1 min-h-0 flex-col items-center bg-card border border-border rounded-xl pt-3">
                 <Button
                   size="sm"
                   variant="ghost"

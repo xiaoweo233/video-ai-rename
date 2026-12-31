@@ -28,6 +28,56 @@ export function keyOfPath(filePath: string): string {
   return filePath.replace(/\//g, "\\").toLowerCase();
 }
 
+function decodeUriPart(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converts a local `file:` URL (as delivered by a desktop file drop) to a filesystem path.
+ * Returns null for non-file links. Windows drive paths use backslashes; UNC and POSIX paths
+ * keep their leading separators.
+ */
+export function fileUriToPath(uri: string): string | null {
+  const raw = uri.trim();
+  if (!/^file:/i.test(raw)) return null;
+  let rest = raw.slice(5);
+  const cut = rest.search(/[?#]/);
+  if (cut >= 0) rest = rest.slice(0, cut);
+
+  let authority = "";
+  if (rest.startsWith("//")) {
+    rest = rest.slice(2);
+    const slash = rest.indexOf("/");
+    if (slash >= 0) {
+      authority = rest.slice(0, slash);
+      rest = rest.slice(slash);
+    } else {
+      authority = rest;
+      rest = "";
+    }
+  }
+
+  if (authority && authority.toLowerCase() !== "localhost") {
+    const host = decodeUriPart(authority);
+    const share = decodeUriPart(rest);
+    if (host === null || share === null) return null;
+    const unc = `//${host}${share}`;
+    return /^\/\/[^/]+/.test(unc) ? unc.replace(/\//g, "\\") : null;
+  }
+
+  const decoded = decodeUriPart(rest);
+  if (decoded === null) return null;
+  // file://localhost/C:/... leaves a leading slash before the drive letter.
+  let path = decoded;
+  if (/^\/[A-Za-z]:/.test(path)) path = path.slice(1);
+  if (/^[A-Za-z]:/.test(path)) return path.replace(/\//g, "\\");
+  return path;
+}
+
 export interface ScanResult {
   files: string[];
   skipped: string[];

@@ -10,7 +10,6 @@ import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
   Combobox,
@@ -19,16 +18,17 @@ import {
   DescriptionList,
   DescriptionTerm,
   Field,
-  FieldDescription,
   FieldError,
   FieldLabel,
   Input,
   Item,
   ItemActions,
   ItemContent,
-  ItemDescription,
   ItemTitle,
   NumberInput,
+  Popover,
+  PopoverHeader,
+  PopoverTitle,
   Progress,
   ScrollArea,
   Select,
@@ -38,6 +38,7 @@ import {
 } from "nsh-ui";
 import { PageHeader } from "../components/PageHeader";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { HintTooltip } from "../components/HintTooltip";
 import {
   addLog,
   getBoot,
@@ -128,16 +129,16 @@ function SwitchRow(props: {
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <Item variant="outline" size="sm">
+    <Item variant="outline" size="sm" tooltip={<HintTooltip text={props.description} />}>
       <ItemContent>
         <ItemTitle>{props.title}</ItemTitle>
-        <ItemDescription>{props.description}</ItemDescription>
       </ItemContent>
       <ItemActions>
         <Switch
           checked={props.checked}
           onChange={({ checked }) => props.onChange(checked)}
           accessibilityLabel={props.label}
+          accessibilityDescription={props.description}
         />
       </ItemActions>
     </Item>
@@ -156,10 +157,9 @@ function DownloadRow(props: {
     void startDownload(props.kind, { pack: props.pack?.(), model: props.model?.() });
   };
   return (
-    <Item variant="outline" size="sm" testID={`download-${props.kind}`}>
+    <Item variant="outline" size="sm" testID={`download-${props.kind}`} tooltip={<HintTooltip text={props.description} />}>
       <ItemContent>
         <ItemTitle>{props.title}</ItemTitle>
-        <ItemDescription>{props.description}</ItemDescription>
         <If when={state()}>
           <View class="gap-1 pt-2">
             <Progress
@@ -210,6 +210,8 @@ export function Settings() {
   const testing = signal(false);
   const selectedPreset = signal<string | null>(null);
   const presetName = signal("");
+  const tinyPopoverOpen = signal(false);
+  const whisperPopoverOpen = signal(false);
 
   const patch = (partial: Partial<AppSettings>) => {
     draft.update((current) => ({ ...current, ...partial }));
@@ -243,6 +245,14 @@ export function Settings() {
     }
     return `显式指定 ${draft().tinyasrLanguage} 时不会加载 tinylid.bin。`;
   });
+  const tinyPackTitle = computed(
+    () => packOptions().find((option) => option.value === draft().tinyasrPack)?.title ?? draft().tinyasrPack,
+  );
+  const tinyLanguageLabel = computed(
+    () =>
+      tinyLanguageOptions().find((option) => option.value === draft().tinyasrLanguage)?.title ??
+      draft().tinyasrLanguage,
+  );
   const whisperModelOptions = computed(() => {
     const list = getCatalog()?.whisperModels ?? WHISPER_MODEL_FALLBACK;
     return list.map((model) => ({ value: model, title: model }));
@@ -391,29 +401,39 @@ export function Settings() {
             <View class="gap-4 pb-6 pr-2">
               <Card>
                 <CardHeader>
-                  <CardTitle>AI 服务连接</CardTitle>
-                  <CardDescription>
-                    兼容 OpenAI 的 /chat/completions 接口；密钥只保存在本机配置文件，不写入日志。
-                  </CardDescription>
+                  <CardTitle
+                    tooltip={
+                      <HintTooltip text="兼容 OpenAI 的 /chat/completions 接口；密钥只保存在本机配置文件，不写入日志。" />
+                    }
+                  >
+                    AI 服务连接
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-4">
                   <Field invalid={baseUrlInvalid()}>
-                    <FieldLabel>API 地址</FieldLabel>
+                    <FieldLabel
+                      tooltip={<HintTooltip text="必须以 http:// 或 https:// 开头，末尾可带 /v1。" />}
+                    >
+                      API 地址
+                    </FieldLabel>
                     <Input
                       value={draft().baseUrl}
                       onChange={({ value }) => patch({ baseUrl: value })}
                       placeholder="http://127.0.0.1:3425/v1"
                       accessibilityLabel="API 地址"
                     />
-                    <If
-                      when={baseUrlInvalid()}
-                      else={<FieldDescription>必须以 http:// 或 https:// 开头，末尾可带 /v1。</FieldDescription>}
-                    >
+                    <If when={baseUrlInvalid()}>
                       <FieldError>请输入合法的 http:// 或 https:// 地址。</FieldError>
                     </If>
                   </Field>
                   <Field>
-                    <FieldLabel>API 密钥</FieldLabel>
+                    <FieldLabel
+                      tooltip={
+                        <HintTooltip text="保存时使用本机配置文件（settings.json）明文保存，请勿共享该文件。" />
+                      }
+                    >
+                      API 密钥
+                    </FieldLabel>
                     <Input
                       value={draft().apiKey}
                       onChange={({ value }) => patch({ apiKey: value })}
@@ -421,10 +441,15 @@ export function Settings() {
                       placeholder="输入 Bearer 密钥"
                       accessibilityLabel="API 密钥"
                     />
-                    <FieldDescription>保存时使用本机配置文件（settings.json）明文保存，请勿共享该文件。</FieldDescription>
                   </Field>
                   <Field>
-                    <FieldLabel>模型</FieldLabel>
+                    <FieldLabel
+                      tooltip={
+                        <HintTooltip text="点击“获取模型列表”读取 /models；也可以直接输入服务端可用的模型 ID。" />
+                      }
+                    >
+                      模型
+                    </FieldLabel>
                     <View class="flex-row gap-2 items-center">
                       <View class="flex-1">
                         <Combobox
@@ -448,27 +473,34 @@ export function Settings() {
                         获取模型列表
                       </Button>
                     </View>
-                    <FieldDescription>点击“获取模型列表”读取 /models；也可以直接输入服务端可用的模型 ID。</FieldDescription>
                   </Field>
                   <View class="flex-row gap-2 items-center">
-                    <Button variant="secondary" icon="activity" loading={testing()} onPress={() => void doTestConnection()}>
+                    <Button
+                      variant="secondary"
+                      icon="activity"
+                      loading={testing()}
+                      onPress={() => void doTestConnection()}
+                      tooltip={<HintTooltip text="使用当前表单填写（尚未保存也可测试）。" />}
+                    >
                       测试连接
                     </Button>
-                    <Text class="text-sm text-muted-foreground">使用当前表单填写（尚未保存也可测试）。</Text>
                   </View>
                 </CardContent>
               </Card>
 
               <Card>
                 <CardHeader>
-                  <CardTitle>分析与并发参数</CardTitle>
-                  <CardDescription>数量、并发与超时的允许范围会同时在保存设置时校验。</CardDescription>
+                  <CardTitle
+                    tooltip={<HintTooltip text="数量、并发与超时的允许范围会同时在保存设置时校验。" />}
+                  >
+                    分析与并发参数
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-4">
                   <View class="flex-row gap-4">
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>AI 超时（秒）</FieldLabel>
+                        <FieldLabel tooltip={<HintTooltip text="1–600 秒。" />}>AI 超时（秒）</FieldLabel>
                         <NumberInput
                           value={draft().aiTimeout}
                           onChange={({ value }) => patch({ aiTimeout: value ?? 0 })}
@@ -476,12 +508,13 @@ export function Settings() {
                           max={600}
                           accessibilityLabel="AI 超时（秒）"
                         />
-                        <FieldDescription>1–600 秒。</FieldDescription>
                       </Field>
                     </View>
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>重试次数</FieldLabel>
+                        <FieldLabel tooltip={<HintTooltip text="0–10 次；429 与 5xx 会退避重试。" />}>
+                          重试次数
+                        </FieldLabel>
                         <NumberInput
                           value={draft().retryTimes}
                           onChange={({ value }) => patch({ retryTimes: value ?? 0 })}
@@ -489,12 +522,13 @@ export function Settings() {
                           max={10}
                           accessibilityLabel="AI 重试次数"
                         />
-                        <FieldDescription>0–10 次；429 与 5xx 会退避重试。</FieldDescription>
                       </Field>
                     </View>
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>AI 并发数</FieldLabel>
+                        <FieldLabel tooltip={<HintTooltip text="同时进行的 AI 请求数，1–16。" />}>
+                          AI 并发数
+                        </FieldLabel>
                         <NumberInput
                           value={draft().aiWorkers}
                           onChange={({ value }) => patch({ aiWorkers: value ?? 0 })}
@@ -502,14 +536,15 @@ export function Settings() {
                           max={16}
                           accessibilityLabel="AI 并发数"
                         />
-                        <FieldDescription>同时进行的 AI 请求数，1–16。</FieldDescription>
                       </Field>
                     </View>
                   </View>
                   <View class="flex-row gap-4">
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>关键帧数量</FieldLabel>
+                        <FieldLabel tooltip={<HintTooltip text="1–20 张，均匀覆盖视频时长。" />}>
+                          关键帧数量
+                        </FieldLabel>
                         <NumberInput
                           value={draft().maxKeyframes}
                           onChange={({ value }) => patch({ maxKeyframes: value ?? 0 })}
@@ -517,12 +552,13 @@ export function Settings() {
                           max={20}
                           accessibilityLabel="关键帧数量"
                         />
-                        <FieldDescription>1–20 张，均匀覆盖视频时长。</FieldDescription>
                       </Field>
                     </View>
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>关键帧最大边长（像素）</FieldLabel>
+                        <FieldLabel tooltip={<HintTooltip text="64–2048；越大越清晰，请求体也越大。" />}>
+                          关键帧最大边长（像素）
+                        </FieldLabel>
                         <NumberInput
                           value={draft().frameMaxSide}
                           onChange={({ value }) => patch({ frameMaxSide: value ?? 0 })}
@@ -530,7 +566,6 @@ export function Settings() {
                           max={2048}
                           accessibilityLabel="关键帧最大边长"
                         />
-                        <FieldDescription>64–2048；越大越清晰，请求体也越大。</FieldDescription>
                       </Field>
                     </View>
                     <View class="flex-1" />
@@ -548,21 +583,27 @@ export function Settings() {
             <View class="gap-4 pb-6 pr-2">
               <Card>
                 <CardHeader>
-                  <CardTitle>命名与落盘</CardTitle>
-                  <CardDescription>更名不会覆盖已有文件；冲突时追加 _1、_2 等序号。</CardDescription>
+                  <CardTitle
+                    tooltip={<HintTooltip text="更名不会覆盖已有文件；冲突时追加 _1、_2 等序号。" />}
+                  >
+                    命名与落盘
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-4">
                   <View class="flex-row gap-4">
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>处理标记</FieldLabel>
+                        <FieldLabel
+                          tooltip={<HintTooltip text="写入文件名，用于识别已处理视频（忽略大小写）。" />}
+                        >
+                          处理标记
+                        </FieldLabel>
                         <Input
                           value={draft().processedMarker}
                           onChange={({ value }) => patch({ processedMarker: value })}
                           placeholder="AI_RENAMED"
                           accessibilityLabel="处理标记"
                         />
-                        <FieldDescription>写入文件名，用于识别已处理视频（忽略大小写）。</FieldDescription>
                       </Field>
                     </View>
                     <View class="flex-1" />
@@ -621,8 +662,11 @@ export function Settings() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>提示词与预设</CardTitle>
-                  <CardDescription>预设随配置保存；内置“默认预设”可在首次使用或误改后恢复。</CardDescription>
+                  <CardTitle
+                    tooltip={<HintTooltip text="预设随配置保存；内置“默认预设”可在首次使用或误改后恢复。" />}
+                  >
+                    提示词与预设
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-4">
                   <Field>
@@ -635,14 +679,19 @@ export function Settings() {
                     />
                   </Field>
                   <Field>
-                    <FieldLabel>用户提示词</FieldLabel>
+                    <FieldLabel
+                      tooltip={
+                        <HintTooltip text="实际请求会在提示词后附加原始文件名、时长与转写参考（最多 1200 字）。" />
+                      }
+                    >
+                      用户提示词
+                    </FieldLabel>
                     <Textarea
                       value={draft().prompt}
                       onChange={({ value }) => patch({ prompt: value })}
                       accessibilityLabel="用户提示词"
                       placeholder="要求模型返回包含 plot、tags、title 的 JSON"
                     />
-                    <FieldDescription>实际请求会在提示词后附加原始文件名、时长与转写参考（最多 1200 字）。</FieldDescription>
                   </Field>
                   <View class="flex-row gap-4 items-start">
                     <View class="flex-1">
@@ -694,10 +743,13 @@ export function Settings() {
             <View class="gap-4 pb-6 pr-2">
               <Card>
                 <CardHeader>
-                  <CardTitle>语音转写</CardTitle>
-                  <CardDescription>
-                    转写结果用于生成 SRT 字幕，并作为 AI 分析的语音参考；完全本地运行，不上传音频。
-                  </CardDescription>
+                  <CardTitle
+                    tooltip={
+                      <HintTooltip text="转写结果用于生成 SRT 字幕，并作为 AI 分析的语音参考；完全本地运行，不上传音频。" />
+                    }
+                  >
+                    语音转写
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-4">
                   <SwitchRow
@@ -710,19 +762,26 @@ export function Settings() {
                   <View class="flex-row gap-4 items-start">
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>转写引擎</FieldLabel>
+                        <FieldLabel
+                          tooltip={<HintTooltip text="显式选择 TinyASR 时不会回退到 Whisper。" />}
+                        >
+                          转写引擎
+                        </FieldLabel>
                         <Select
                           items={ENGINE_OPTIONS}
                           value={draft().transcribeEngine}
                           onChange={({ value }) => patch({ transcribeEngine: value ?? "auto" })}
                           accessibilityLabel="转写引擎"
                         />
-                        <FieldDescription>显式选择 TinyASR 时不会回退到 Whisper。</FieldDescription>
                       </Field>
                     </View>
                     <View class="flex-1">
                       <Field>
-                        <FieldLabel>转写并发数</FieldLabel>
+                        <FieldLabel
+                          tooltip={<HintTooltip text="0 表示自动（当前为 2）；范围 0–16。" />}
+                        >
+                          转写并发数
+                        </FieldLabel>
                         <NumberInput
                           value={draft().transcribeWorkers}
                           onChange={({ value }) => patch({ transcribeWorkers: value ?? 0 })}
@@ -730,7 +789,6 @@ export function Settings() {
                           max={16}
                           accessibilityLabel="转写并发数"
                         />
-                        <FieldDescription>0 表示自动（当前为 2）；范围 0–16。</FieldDescription>
                       </Field>
                     </View>
                   </View>
@@ -739,55 +797,84 @@ export function Settings() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>TinyASR（默认，本地）</CardTitle>
-                  <CardDescription>
-                    模型文件来自 dkaraush/tinyasr 固定提交；每个模型包按所选语种加载，自动语种需要 tinylid。
-                  </CardDescription>
+                  <CardTitle
+                    tooltip={
+                      <HintTooltip text="模型文件来自 dkaraush/tinyasr 固定提交；每个模型包按所选语种加载，自动语种需要 tinylid。" />
+                    }
+                  >
+                    TinyASR（默认，本地）
+                  </CardTitle>
+                  <CardAction>
+                    <Popover
+                      trigger={
+                        <Button size="sm" variant="outline" icon="settings">
+                          参数
+                        </Button>
+                      }
+                      open={tinyPopoverOpen()}
+                      onOpenChange={({ open }) => tinyPopoverOpen.set(open)}
+                      align="end"
+                      class="w-[440px]"
+                    >
+                      <View class="gap-4">
+                        <PopoverHeader>
+                          <PopoverTitle>TinyASR 参数</PopoverTitle>
+                        </PopoverHeader>
+                        <Field>
+                          <FieldLabel
+                            tooltip={<HintTooltip text="切换语言包会把 TinyASR 语种重置为自动识别。" />}
+                          >
+                            语言包
+                          </FieldLabel>
+                          <Select
+                            items={packOptions()}
+                            value={draft().tinyasrPack}
+                            onChange={({ value }) => {
+                              if (!value) return;
+                              patch({ tinyasrPack: value, tinyasrLanguage: "auto" });
+                            }}
+                            searchable
+                            accessibilityLabel="TinyASR 语言包"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel tooltip={<HintTooltip text={tinyLanguageHint()} />}>
+                            识别语种
+                          </FieldLabel>
+                          <Select
+                            items={tinyLanguageOptions()}
+                            value={draft().tinyasrLanguage}
+                            onChange={({ value }) => patch({ tinyasrLanguage: value ?? "auto" })}
+                            accessibilityLabel="TinyASR 识别语种"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel
+                            tooltip={<HintTooltip text="0 为自动（按 CPU，最多 8 线程）。" />}
+                          >
+                            TinyASR 线程数
+                          </FieldLabel>
+                          <NumberInput
+                            value={draft().tinyasrThreads}
+                            onChange={({ value }) => patch({ tinyasrThreads: value ?? 0 })}
+                            min={0}
+                            max={64}
+                            accessibilityLabel="TinyASR 线程数"
+                          />
+                        </Field>
+                        <View class="flex-row justify-end">
+                          <Button size="sm" onPress={() => tinyPopoverOpen.set(false)}>
+                            完成
+                          </Button>
+                        </View>
+                      </View>
+                    </Popover>
+                  </CardAction>
                 </CardHeader>
                 <CardContent class="gap-4">
-                  <View class="flex-row gap-4 items-start">
-                    <View class="flex-1">
-                      <Field>
-                        <FieldLabel>语言包</FieldLabel>
-                        <Select
-                          items={packOptions()}
-                          value={draft().tinyasrPack}
-                          onChange={({ value }) => {
-                            if (!value) return;
-                            patch({ tinyasrPack: value, tinyasrLanguage: "auto" });
-                          }}
-                          searchable
-                          accessibilityLabel="TinyASR 语言包"
-                        />
-                        <FieldDescription>切换语言包会把 TinyASR 语种重置为自动识别。</FieldDescription>
-                      </Field>
-                    </View>
-                    <View class="flex-1">
-                      <Field>
-                        <FieldLabel>识别语种</FieldLabel>
-                        <Select
-                          items={tinyLanguageOptions()}
-                          value={draft().tinyasrLanguage}
-                          onChange={({ value }) => patch({ tinyasrLanguage: value ?? "auto" })}
-                          accessibilityLabel="TinyASR 识别语种"
-                        />
-                        <FieldDescription>{tinyLanguageHint()}</FieldDescription>
-                      </Field>
-                    </View>
-                    <View class="flex-1">
-                      <Field>
-                        <FieldLabel>TinyASR 线程数</FieldLabel>
-                        <NumberInput
-                          value={draft().tinyasrThreads}
-                          onChange={({ value }) => patch({ tinyasrThreads: value ?? 0 })}
-                          min={0}
-                          max={64}
-                          accessibilityLabel="TinyASR 线程数"
-                        />
-                        <FieldDescription>0 为自动（按 CPU，最多 8 线程）。</FieldDescription>
-                      </Field>
-                    </View>
-                  </View>
+                  <Text class="text-sm text-muted-foreground">
+                    {`语言包：${tinyPackTitle()} · 语种：${tinyLanguageLabel()} · 线程：${draft().tinyasrThreads > 0 ? draft().tinyasrThreads : "自动"}`}
+                  </Text>
                   <If when={res()?.tinyasr}>
                     <Alert variant={res()?.tinyasr.ready ? "success" : "warning"} icon={res()?.tinyasr.ready ? "circle-check" : "triangle-alert"} role="none">
                       <AlertTitle>{res()?.tinyasr.ready ? "TinyASR 已就绪（已保存设置）" : "TinyASR 尚未就绪（已保存设置）"}</AlertTitle>
@@ -799,10 +886,104 @@ export function Settings() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>Whisper（可选回退）</CardTitle>
-                  <CardDescription>
-                    自动模式在 TinyASR 不可用或失败时尝试 whisper-cli；whisper-cli 失败时回退 openai-whisper。无需 API 密钥。
-                  </CardDescription>
+                  <CardTitle
+                    tooltip={
+                      <HintTooltip text="自动模式在 TinyASR 不可用或失败时尝试 whisper-cli；whisper-cli 失败时回退 openai-whisper。无需 API 密钥。" />
+                    }
+                  >
+                    Whisper（可选回退）
+                  </CardTitle>
+                  <CardAction>
+                    <Popover
+                      trigger={
+                        <Button size="sm" variant="outline" icon="settings">
+                          参数与路径
+                        </Button>
+                      }
+                      open={whisperPopoverOpen()}
+                      onOpenChange={({ open }) => whisperPopoverOpen.set(open)}
+                      align="end"
+                      class="w-[440px]"
+                    >
+                      <View class="gap-4">
+                        <PopoverHeader>
+                          <PopoverTitle>Whisper 参数与路径</PopoverTitle>
+                        </PopoverHeader>
+                        <Field>
+                          <FieldLabel tooltip={<HintTooltip text="留空自动查找 whisper-cli。" />}>
+                            whisper-cli 路径（可选）
+                          </FieldLabel>
+                          <Input
+                            value={draft().whisperEnginePath}
+                            onChange={({ value }) => patch({ whisperEnginePath: value })}
+                            placeholder="留空自动查找"
+                            accessibilityLabel="whisper-cli 路径"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel
+                            tooltip={
+                              <HintTooltip text="留空使用数据目录 models/whisper 下的 ggml 模型。" />
+                            }
+                          >
+                            Whisper 模型路径（可选）
+                          </FieldLabel>
+                          <Input
+                            value={draft().whisperModelPath}
+                            onChange={({ value }) => patch({ whisperModelPath: value })}
+                            placeholder="留空使用数据目录 models/whisper 下的 ggml 模型"
+                            accessibilityLabel="Whisper 模型路径"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel
+                            tooltip={
+                              <HintTooltip text="留空使用数据目录 models/whisper/silero 模型。" />
+                            }
+                          >
+                            Whisper VAD 模型路径（可选）
+                          </FieldLabel>
+                          <Input
+                            value={draft().whisperVadPath}
+                            onChange={({ value }) => patch({ whisperVadPath: value })}
+                            placeholder="留空使用数据目录 models/whisper/silero 模型"
+                            accessibilityLabel="Whisper VAD 模型路径"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel
+                            tooltip={
+                              <HintTooltip text="每行/空格分隔；支持双引号与 ^ 分隔符；%VAD_MODEL% 会替换为 VAD 路径或自动丢弃。" />
+                            }
+                          >
+                            whisper-cli 自定义参数
+                          </FieldLabel>
+                          <Textarea
+                            value={draft().whisperArgs}
+                            onChange={({ value }) => patch({ whisperArgs: value })}
+                            accessibilityLabel="whisper-cli 自定义参数"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel
+                            tooltip={<HintTooltip text="仅当开启 VAD 且找到 VAD 模型时追加。" />}
+                          >
+                            Whisper VAD 参数
+                          </FieldLabel>
+                          <Textarea
+                            value={draft().whisperVadArgs}
+                            onChange={({ value }) => patch({ whisperVadArgs: value })}
+                            accessibilityLabel="Whisper VAD 参数"
+                          />
+                        </Field>
+                        <View class="flex-row justify-end">
+                          <Button size="sm" onPress={() => whisperPopoverOpen.set(false)}>
+                            完成
+                          </Button>
+                        </View>
+                      </View>
+                    </Popover>
+                  </CardAction>
                 </CardHeader>
                 <CardContent class="gap-4">
                   <View class="flex-row gap-4 items-start">
@@ -844,58 +1025,18 @@ export function Settings() {
                     label="Whisper 使用 GPU"
                     onChange={(checked) => patch({ whisperGpu: checked })}
                   />
-                  <Field>
-                    <FieldLabel>whisper-cli 路径（可选）</FieldLabel>
-                    <Input
-                      value={draft().whisperEnginePath}
-                      onChange={({ value }) => patch({ whisperEnginePath: value })}
-                      placeholder="留空自动查找"
-                      accessibilityLabel="whisper-cli 路径"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>Whisper 模型路径（可选）</FieldLabel>
-                    <Input
-                      value={draft().whisperModelPath}
-                      onChange={({ value }) => patch({ whisperModelPath: value })}
-                      placeholder="留空使用数据目录 models/whisper 下的 ggml 模型"
-                      accessibilityLabel="Whisper 模型路径"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>Whisper VAD 模型路径（可选）</FieldLabel>
-                    <Input
-                      value={draft().whisperVadPath}
-                      onChange={({ value }) => patch({ whisperVadPath: value })}
-                      placeholder="留空使用数据目录 models/whisper/silero 模型"
-                      accessibilityLabel="Whisper VAD 模型路径"
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>whisper-cli 自定义参数</FieldLabel>
-                    <Textarea
-                      value={draft().whisperArgs}
-                      onChange={({ value }) => patch({ whisperArgs: value })}
-                      accessibilityLabel="whisper-cli 自定义参数"
-                    />
-                    <FieldDescription>每行/空格分隔；支持双引号与 ^ 分隔符；%VAD_MODEL% 会替换为 VAD 路径或自动丢弃。</FieldDescription>
-                  </Field>
-                  <Field>
-                    <FieldLabel>Whisper VAD 参数</FieldLabel>
-                    <Textarea
-                      value={draft().whisperVadArgs}
-                      onChange={({ value }) => patch({ whisperVadArgs: value })}
-                      accessibilityLabel="Whisper VAD 参数"
-                    />
-                    <FieldDescription>仅当开启 VAD 且找到 VAD 模型时追加。</FieldDescription>
-                  </Field>
                 </CardContent>
               </Card>
 
               <Card>
                 <CardHeader>
-                  <CardTitle>FFmpeg 路径（可选）</CardTitle>
-                  <CardDescription>留空时自动在数据目录、程序目录与 PATH 中查找 ffmpeg 与 ffprobe。</CardDescription>
+                  <CardTitle
+                    tooltip={
+                      <HintTooltip text="留空时自动在数据目录、程序目录与 PATH 中查找 ffmpeg 与 ffprobe。" />
+                    }
+                  >
+                    FFmpeg 路径（可选）
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-4">
                   <View class="flex-row gap-4">
@@ -942,8 +1083,13 @@ export function Settings() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>TinyASR 模型</CardTitle>
-                  <CardDescription>语言包与 VAD 必需；自动语种识别还需 tinylid。文件安装到数据目录 models/tinyasr。</CardDescription>
+                  <CardTitle
+                    tooltip={
+                      <HintTooltip text="语言包与 VAD 必需；自动语种识别还需 tinylid。文件安装到数据目录 models/tinyasr。" />
+                    }
+                  >
+                    TinyASR 模型
+                  </CardTitle>
                   <CardAction>
                     <Button size="sm" variant="outline" icon="download" onPress={() => void refreshResources()}>
                       刷新状态
@@ -989,8 +1135,13 @@ export function Settings() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>Whisper 资源（可选）</CardTitle>
-                  <CardDescription>仅在需要 Whisper 回退时下载；已安装 whisper-cli 或 openai-whisper 可跳过。</CardDescription>
+                  <CardTitle
+                    tooltip={
+                      <HintTooltip text="仅在需要 Whisper 回退时下载；已安装 whisper-cli 或 openai-whisper 可跳过。" />
+                    }
+                  >
+                    Whisper 资源（可选）
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-3">
                   <If when={res()?.whisper}>
@@ -1020,8 +1171,11 @@ export function Settings() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>FFmpeg 与数据目录</CardTitle>
-                  <CardDescription>FFmpeg 不随应用下载；请自行安装并确保可执行文件可运行。</CardDescription>
+                  <CardTitle
+                    tooltip={<HintTooltip text="FFmpeg 不随应用下载；请自行安装并确保可执行文件可运行。" />}
+                  >
+                    FFmpeg 与数据目录
+                  </CardTitle>
                 </CardHeader>
                 <CardContent class="gap-3">
                   <If when={res()?.dependencies}>

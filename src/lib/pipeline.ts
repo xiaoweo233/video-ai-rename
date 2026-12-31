@@ -755,6 +755,23 @@ export function clearQueue(): boolean {
   return true;
 }
 
+/** Persists just the queue menu's auto-approve toggle without touching other draft settings. */
+export async function setAutoApprove(enabled: boolean): Promise<void> {
+  try {
+    const env = await native.configSave({ ...getSettings(), autoApprove: enabled });
+    applyConfig(env);
+    addLog("INFO", `自动通过审批已${enabled ? "开启" : "关闭"}`);
+    toast(enabled ? "已开启自动通过审批" : "已关闭自动通过审批", {
+      description: enabled ? "AI 分析完成后将自动通过审批并更名落盘；仅预览开启时不会落盘。" : undefined,
+      kind: "success",
+    });
+  } catch (error) {
+    const message = errorText(error);
+    addLog("ERROR", `保存自动通过审批设置失败：${message}`);
+    toast("设置保存失败", { description: message, kind: "error" });
+  }
+}
+
 export async function saveSettingsDraft(settings: Settings): Promise<ConfigEnvelope | null> {
   try {
     const env = await native.configSave(settings);
