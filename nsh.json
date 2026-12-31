@@ -8,5 +8,17 @@
     "videoairename-native": {
       "path": "ext/videoairename-native"
     }
+  },
+  "capabilities": {
+    "network": {
+      "hosts": ["*"]
+    },
+    "fs": {
+      "read": ["/"]
+    },
+    "picker": true,
+    "clipboard": true,
+    "application": true,
+    "windows": true
   }
 }
